@@ -2,7 +2,7 @@
 
 # 𝗟𝗔𝗙𝗥: Learning Agile Quadrotor Flight in the Real World
 
-[Yunfan Ren](https://renyunfan.github.io/)`<sup>`\*`</sup>` &nbsp;·&nbsp;
+[Yunfan Ren](https://renyunfan.github.io/) &nbsp;·&nbsp;
 Zhiyuan Zhu &nbsp;·&nbsp;
 [Jiaxu Xing](https://jiaxux.ing/) &nbsp;·&nbsp;
 [Davide Scaramuzza](https://rpg.ifi.uzh.ch/people_scaramuzza.html)
