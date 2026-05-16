@@ -1,0 +1,61 @@
+# --- Pipeline outputs (always regenerable) ---
+outputs/
+*.rrd
+!docs/data/*.rrd
+
+# --- Python bytecode + packaging ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+build/
+dist/
+.eggs/
+pip-wheel-metadata/
+
+# --- Test / lint / type-checker caches ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pyre/
+.pyright/
+.tox/
+.nox/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+
+# --- Editor / IDE / OS ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- Virtual environments ---
+venv/
+.venv/
+env/
+ENV/
+.env
+
+# --- JAX / XLA dumps ---
+/tmp/jax_*
+*.xprof
+*.json.gz
+
+# --- Claude Code / agent state ---
+.claude/
+
+# --- Local artifacts that occasionally leak in ---
+*.log
+*.pid
+*.bak

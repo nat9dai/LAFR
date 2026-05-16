@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lafr"
+version = "0.1.0"
+description = "Python-only differentiable quadrotor trajectory tracking."
+requires-python = ">=3.11"
+dependencies = [
+    "jax",
+    "chex",
+    "flax",
+    "jax-dataclasses",
+    "matplotlib",
+    "numpy",
+    "optax",
+    "orbax-checkpoint",
+    "Pillow",
+    "pyyaml",
+    "rerun-sdk",
+    "rich",
+    "scipy",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["lafr*"]

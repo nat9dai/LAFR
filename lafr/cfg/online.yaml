@@ -1,0 +1,119 @@
+# Paper-faithful online residual-learning configuration:
+#   - hybrid quadrotor ODE (rigid body + neural residual) integrated by
+#     Lie-group RK4 (paper Eq. 1-2);
+#   - 19-dim zeta = [p, vec(R), v, c, omega] residual MLP with two heads
+#     (a_res, omega_res), trained AD-through-integrator with spectral-norm
+#     regularization (paper Eq. 5);
+#   - closed-loop sensitivity adaptive time-scaling along the real rollout in
+#     beta = 1/alpha coordinates (paper Eq. 8-11), with an SO(3) geodesic
+#     component in the tracking-error metric.
+
+# --- Pipeline ---
+iterations: 10
+collect_steps: 250
+
+policy_envs: 500
+policy_epochs: 100
+residual_epochs: 100
+residual_batch_size: 128
+residual_models: 10
+
+seed: 42
+wind: [5.0, 0.0, 0.0]
+from_start: true
+continuous_collection: true
+
+# --- Adaptive Temporal Scaling (paper Eq. 8-11) ---
+update_time_scale: true
+
+# Paper hits lap = 2.1 s on figure-8 (T_raw = 8.34 s) → α_floor ≈ 0.252.
+min_time_scale: 0.25
+# Calibrated so a typical |grad| ≈ 0.8 yields a β-step ≈ 0.32, matching the
+# paper's per-iteration β increment in iter 0→1.
+time_scale_lr: 0.4
+time_scale_grad_clip: 1.0
+
+# Sharper barrier (sharpness 15 vs 8) keeps the soft sub-threshold tail close
+# to zero so the speed term dominates when tracking is in spec; lower
+# safe_weight lets α descend at the speed-gradient rate between barrier
+# events instead of fighting a residual safe-pull.
+ats_safe_weight: 3.0
+ats_error_threshold: 0.48
+ats_barrier_sharpness: 15.0
+ats_horizon_steps: 320
+
+# Paper Eq. 5 spectral-norm regularization on the residual MLP weights.
+residual_spectral_lambda: 1.0e-4
+# Paper Eq. 8 SO(3) geodesic component in the ATS tracking-error metric.
+ats_rot_weight: 0.05
+
+# --- RASH-BPTT "RA": seed BPTT initial states from the just-collected real
+# rollout (with small DR noise), instead of from the reference trajectory. ---
+policy_anchor_real: true
+policy_anchor_position_std: 0.05
+policy_anchor_velocity_std: 0.10
+policy_anchor_omega_std: 0.05
+policy_anchor_yaw_scale: 0.05
+policy_anchor_pitch_roll_scale: 0.05
+
+lap_close_threshold: 0.05
+initial_time_scale: null
+lap_time_schedule: []
+
+jit_warmup: true
+profile_bptt: false
+show_bptt_progress: false
+quiet_terminal: true
+
+record_rerun: true
+rerun_path: null
+drone_model_path: null
+drone_model_scale: 3.0
+rerun_trail_steps: 60
+output_dir: outputs/online_learning
+base_policy_dir: null
+fresh_policy: false
+
+# --- Learner env: residual-augmented hybrid model used inside RASH-BPTT. ---
+env:
+  drone_name: kolibri
+  eval_max_steps: 999999999
+  dt: 0.02
+  delay: 0.02
+  init_time_scale: 1
+  forward_sim_time: 1.5  # [s]
+
+  high_fidelity_forward: false
+  forward_residual: true
+  backprop_residual: false
+
+  domain_randomrization:
+    position_std: 0.3
+    velocity_std: 0.5
+    omega_std: 0.1
+    velocity_scale_std: 2.0
+    yaw_scale: 0.1
+    pitch_roll_scale: 0.1
+
+# --- Policy: 26-dim observation, paper-tuned tracking reward. ---
+policy:
+  hidden_dims: [256, 256]
+  max_grad_norm: 1.0
+
+  obs_config:
+    include_pos: true
+    include_rot_cols: true
+    include_vel: true
+    include_last_actions: true
+    include_ref_pos: true
+    include_ref_vel: true
+
+  reward_config:
+    tracking:
+      w_pos: 9.0
+      w_vel: 0.30
+      w_omega: 0.005
+      w_acc: 0.005
+      w_rot: 0.8
+      w_action_hover: 0.01
+      w_action_smooth: 0.10

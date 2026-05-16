@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pytest + smoke pipeline (CPU JAX)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      XLA_PYTHON_CLIENT_PREALLOCATE: "false"
+      JAX_PLATFORMS: cpu
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('pyproject.toml') }}
+          restore-keys: ${{ runner.os }}-pip-
+
+      - name: Install JAX (CPU) and project
+        run: |
+          python -m pip install --upgrade pip
+          pip install --upgrade "jax[cpu]"
+          pip install -e ".[dev]"
+
+      - name: Run pytest
+        run: pytest -q lafr/tests
+
+      - name: Smoke run of merged pipeline
+        run: |
+          python -m lafr.online_learning.run_pipeline \
+            --smoke \
+            --output-dir outputs/ci_online \
+            --base-log-dir outputs/ci_tracking \
+            --no-jit-warmup \
+            --no-show-bptt-progress

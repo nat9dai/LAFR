@@ -1,0 +1,65 @@
+# Base tracking-policy training (consumed by lafr.online_learning.run_pipeline).
+#
+# Trains a 26-dim observation policy on the nominal rigid-body model with
+# differentiable BPTT. The resulting checkpoint is the initialization the
+# online pipeline starts from.
+
+seed: 42
+num_envs: 2048
+num_epochs: 500
+learning_rate: 0.005
+hidden_dims: [256, 256]
+max_grad_norm: 1.0
+lr_warmup_epochs: 0
+
+env:
+  drone_name: kolibri
+  eval_max_steps: 999999999
+  dt: 0.02
+  delay: 0.02
+  init_time_scale: 1.0
+  min_time_scale: 0.25
+  forward_sim_time: 1.5  # [s]
+
+  # Nominal differentiable simulator: rigid-body only, no residual.
+  high_fidelity_forward: false
+  forward_residual: false
+  backprop_residual: false
+
+  # Reset-time domain randomization around the reference trajectory.
+  domain_randomrization:
+    position_std: 0.3
+    velocity_std: 0.5
+    omega_std: 0.1
+    velocity_scale_std: 2.0
+    yaw_scale: 0.1
+    pitch_roll_scale: 0.1
+    # Per-rollout constant external force [N], sampled per-env uniformly in
+    # [-dr_force_max, +dr_force_max] on each axis. 0.0 disables (paper default).
+    dr_force_max: 0.0
+
+policy:
+  # Paper-faithful policy observation:
+  #   o_k = [x_k, x_ref,k, h_k]  with  x = (p, v, R)
+  # Rotation enters as the first 2 columns of R (6 dims; uniquely determines R
+  # via Gram-Schmidt). Reference is provided as absolute (p_ref, v_ref). Action
+  # history h_k is preserved.
+  # Resulting obs layout (26 dims):
+  #   pos(3) | rot_cols(6) | vel(3) | last_actions(8) | ref_pos(3) | ref_vel(3)
+  obs_config:
+    include_pos: true
+    include_rot_cols: true
+    include_vel: true
+    include_last_actions: true
+    include_ref_pos: true
+    include_ref_vel: true
+
+  reward_config:
+    tracking:
+      w_pos: 5.0
+      w_vel: 0.1
+      w_omega: 0.01
+      w_acc: 0.01
+      w_rot: 1.0
+      w_action_hover: 0.05
+      w_action_smooth: 0.4
