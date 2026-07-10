@@ -22,12 +22,15 @@ Zhiyuan Zhu &nbsp;·&nbsp;
 
 <div align="center">
 
-### 🌐 &nbsp; Project Page: [**rpg.ifi.uzh.ch/lafr**](https://rpg.ifi.uzh.ch/lafr)
-
-*paper · video · supplementary material*
-
 </div>
 
+<p align="center">
+  <a href="https://youtu.be/yz7j-giwJZc">
+    <img src="assets/yt.jpg" alt="Motion-aware Event Suppression for Event Cameras" width="800"/>
+  </a>
+</p>
+
+### 🌐 &nbsp; Project Page: [**rpg.ifi.uzh.ch/lafr**](https://rpg.ifi.uzh.ch/lafr)
 ## 📄 Citation
 
 If you find our work and/or code useful, please cite our paper:
