@@ -112,6 +112,7 @@ def test_make_bundle_round_trip(setup, tmp_path):
     assert np.allclose(sf.mlp_forward(b2.weights, x), np.asarray(model.apply(params, x)), atol=1e-5)
     assert b2.version == 3 and b2.alpha == pytest.approx(0.8)
     assert np.allclose(b2.obs_low, plant.observation_space.low)
+    assert np.allclose(b2.hover_action, plant.hovering_action)
 
 
 def write_chunk(ex, seq, version, alpha=1.0, partial=False, marker=0.0):

@@ -52,6 +52,7 @@ def make_bundle(version: int, params: Any, raw_env: StateTrajTrackingEnv, alpha:
         alpha=float(alpha), t_raw=float(raw_env.T_raw), dt=float(raw_env.dt),
         num_last_actions=int(raw_env.num_last_actions), chunk_steps=int(chunk_steps),
         thrust_curve=np.asarray(thrust_curve, dtype=np.float64),
+        hover_action=np.asarray(raw_env.hovering_action),
     )
 
 

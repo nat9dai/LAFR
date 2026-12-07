@@ -30,6 +30,7 @@ class PolicyBundle:
     num_last_actions: int
     chunk_steps: int  # learner collect_steps; a chunk holds chunk_steps + 1 records
     thrust_curve: np.ndarray  # thrust [N] = a eta^2 + b eta + c
+    hover_action: np.ndarray  # (4,) action that fills the history on engage, as env.reset
 
 
 def _atomic_savez(path: Path, **arrays) -> None:
@@ -47,7 +48,8 @@ def save_bundle(exchange_dir, bundle: PolicyBundle) -> Path:
     scalars = {k: np.asarray(getattr(bundle, k)) for k in
                ("version", "alpha", "t_raw", "dt", "num_last_actions", "chunk_steps")}
     arrays = {k: np.asarray(getattr(bundle, k)) for k in
-              ("obs_low", "obs_high", "act_low", "act_high", "ref_pos", "ref_vel", "thrust_curve")}
+              ("obs_low", "obs_high", "act_low", "act_high", "ref_pos", "ref_vel", "thrust_curve",
+               "hover_action")}
     _atomic_savez(path, n_layers=np.asarray(len(bundle.weights)), **layers, **scalars, **arrays)
     return path
 
@@ -61,7 +63,7 @@ def load_bundle(path) -> PolicyBundle:
             obs_low=z["obs_low"], obs_high=z["obs_high"], act_low=z["act_low"], act_high=z["act_high"],
             ref_pos=z["ref_pos"], ref_vel=z["ref_vel"], alpha=float(z["alpha"]), t_raw=float(z["t_raw"]),
             dt=float(z["dt"]), num_last_actions=int(z["num_last_actions"]), chunk_steps=int(z["chunk_steps"]),
-            thrust_curve=z["thrust_curve"],
+            thrust_curve=z["thrust_curve"], hover_action=z["hover_action"],
         )
 
 

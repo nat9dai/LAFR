@@ -74,7 +74,7 @@ def stub_bundle(version):
         version=version, weights=w, obs_low=-np.ones(26), obs_high=np.ones(26),
         act_low=np.array([9.42, -6, -6, -6.0]), act_high=np.array([42.47, 6, 6, 6.0]),
         ref_pos=np.zeros((10, 3)), ref_vel=np.zeros((10, 3)), alpha=0.9, t_raw=100.0, dt=0.02,
-        num_last_actions=2, chunk_steps=250, thrust_curve=np.array(C),
+        num_last_actions=2, chunk_steps=250, thrust_curve=np.array(C), hover_action=np.array([12.547, 0, 0, 0.0]),
     )
 
 
@@ -85,6 +85,7 @@ def test_bundle_atomic_and_round_trip(tmp_path):
     assert path.name == "policy_v001.npz"
     b = sf.load_bundle(path)
     assert b.version == 1 and b.alpha == pytest.approx(0.9) and b.num_last_actions == 2 and b.chunk_steps == 250
+    assert np.allclose(b.hover_action, [12.547, 0, 0, 0])
     assert len(b.weights) == 1 and b.weights[0][0].shape == (26, 4)
     assert sf.latest_bundle_path(tmp_path / "missing") is None
 
