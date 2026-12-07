@@ -56,9 +56,10 @@ def make_bundle(version: int, params: Any, raw_env: StateTrajTrackingEnv, alpha:
     )
 
 
-def valid_dt_mask(stamp: np.ndarray, dt: float = 0.02, tol: float = 0.002) -> np.ndarray:
-    """(K-1,) True where a transition's measured PX4 time step is within tol of dt."""
-    return np.abs(np.diff(np.asarray(stamp)) - dt) <= tol + 1e-9
+def valid_dt_mask(stamp: np.ndarray, dt: float = 0.02) -> np.ndarray:
+    """(K-1,) False for odometry gaps and duplicates; normal 16/24 ms steps on an 8 ms EKF grid pass."""
+    steps = np.diff(np.asarray(stamp))
+    return (steps >= 0.5 * dt) & (steps <= 1.5 * dt)
 
 
 def chunk_to_rollout(chunk: dict, raw_env: StateTrajTrackingEnv) -> dict[str, Any]:
@@ -88,6 +89,7 @@ def chunk_to_rollout(chunk: dict, raw_env: StateTrajTrackingEnv) -> dict[str, An
         "ref_traj": np.asarray(make_ref_args(raw_env, alpha)[0]),
         "time_scale": np.asarray(alpha, dtype=np.float32),
         "dt_mask": valid_dt_mask(chunk["stamp"], dt=float(raw_env.dt)),
+        "dt_seq": env1(np.diff(np.asarray(chunk["stamp"], dtype=np.float64))),
     }
 
 
@@ -96,19 +98,28 @@ def _aborted(exchange_dir: Path, version: int) -> bool:
 
 
 def wait_for_sitl_rollout(exchange_dir, raw_env: StateTrajTrackingEnv, version: int, alpha: float, *,
-                          poll_s: float = 0.2, log_every_s: float = 10.0) -> dict[str, Any] | None:
+                          poll_s: float = 0.2, log_every_s: float = 10.0,
+                          min_valid: float = 0.9) -> dict[str, Any] | None:
     """Block until a complete chunk flown by bundle `version` at `alpha` exists and return it as a
     rollout (newest one first); None if the flight node aborted that version."""
     exchange_dir = Path(exchange_dir)
     start = last_log = time.monotonic()
+    skipped: set[Path] = set()
     while True:
         if _aborted(exchange_dir, version):
             return None
         chunks = sorted(p for p in exchange_dir.glob("chunk_*.npz") if not p.stem.endswith("_partial"))
         for path in reversed(chunks):
             with np.load(path) as z:
-                if int(z["version"]) == version and abs(float(z["alpha"]) - alpha) < 1e-6:
+                if int(z["version"]) != version or abs(float(z["alpha"]) - alpha) >= 1e-6:
+                    continue
+                ok = valid_dt_mask(z["stamp"], dt=float(raw_env.dt))
+                if ok.mean() >= min_valid:
                     return chunk_to_rollout(dict(z), raw_env)
+            if path not in skipped:
+                skipped.add(path)
+                CONSOLE.print(f"  [yellow]skip {path.name}[/yellow]: only {ok.mean():.0%} of its steps have a "
+                              f"valid PX4 dt (odometry gaps?)")
         if time.monotonic() - last_log >= log_every_s:
             last_log = time.monotonic()
             CONSOLE.print(f"  waiting {last_log - start:.0f}s for a chunk flown by policy v{version} "

@@ -95,12 +95,40 @@ def test_residual_dataset_mask(setup):
     mask[3] = False
     full = make_residual_dataset(ro, mass=1.279, dt=0.02)
     kept = make_residual_dataset(ro, mass=1.279, dt=0.02, mask=mask)
-    assert kept.shape == (H - 1, 31) and np.allclose(kept, np.delete(full, 3, axis=0))
+    assert kept.shape == (H - 1, 32) and np.allclose(kept, np.delete(full, 3, axis=0))
 
 
-def test_valid_dt_mask():
-    s = np.array([0.0, 0.02, 0.04, 0.07, 0.09])
-    assert sb.valid_dt_mask(s).tolist() == [True, True, False, True]
+def test_valid_dt_mask_drops_only_gaps_and_duplicates():
+    s = np.array([0.0, 0.016, 0.040, 0.041, 0.101])
+    assert sb.valid_dt_mask(s).tolist() == [True, True, False, False]
+
+
+def test_residual_dataset_carries_measured_dt(setup):
+    plant, _, _, _, sim = setup
+    chunk = sim_to_chunk(sim)
+    chunk["stamp"] = np.cumsum(np.r_[0.0, np.tile([0.016, 0.024], H // 2)])
+    ro = sb.chunk_to_rollout(chunk, plant)
+    assert np.allclose(ro["dt_seq"][:, 0], np.diff(chunk["stamp"]))
+    data = make_residual_dataset(ro, mass=1.279, dt=0.02, mask=ro["dt_mask"])
+    assert data.shape == (H, 32) and np.allclose(data[:, 31], np.diff(chunk["stamp"]))
+
+
+def test_residual_loss_integrates_each_row_with_its_dt():
+    from lafr.modules.residual_module import _loss
+    from lafr.objects.quadrotor_dynamics import quadrotor_dyn_rk4
+
+    g = jnp.array([0.0, 0.0, -9.81])
+    rows = []
+    for c, w, dt in ((12.0, [0.5, 0.0, 0.0], 0.016), (8.0, [0.0, 0.3, 0.1], 0.024)):
+        p, R, v, w = jnp.zeros(3), jnp.eye(3), jnp.array([1.0, 0.0, 0.0]), jnp.array(w)
+        _, R1, v1 = quadrotor_dyn_rk4(p, R, v, lambda p_, R_, v_: g + R_ @ jnp.array([0.0, 0.0, c]),
+                                      lambda p_, R_, v_: w, dt)
+        rows.append((p, R.reshape(9), v, jnp.array([c]), w, v1, R1.reshape(9), jnp.array([dt])))
+    keys = ("p_k", "R_k", "v_k", "c_k", "omega_k", "v_kp1", "R_kp1_flat", "dt")
+    raw = {k: jnp.stack([r[i] for r in rows]) for i, k in enumerate(keys)}
+    zero = {"a_res": jnp.zeros((2, 3)), "omega_res": jnp.zeros((2, 3))}
+    loss, _ = _loss(zero, raw, 0.02, {}, 0.0)
+    assert float(loss) < 1e-10
 
 
 def test_make_bundle_round_trip(setup, tmp_path):
@@ -129,6 +157,17 @@ def test_wait_returns_none_on_abort(setup, tmp_path):
     plant = setup[0]
     (tmp_path / "abort_00000.json").write_text(json.dumps({"version": 3, "alpha": 1.0, "reason": "x"}))
     assert sb.wait_for_sitl_rollout(tmp_path, plant, 3, 1.0, poll_s=0.01) is None
+
+
+def test_wait_skips_chunks_with_bad_timing(setup, tmp_path):
+    plant = setup[0]
+    write_chunk(tmp_path, 0, version=3, marker=1.0)
+    write_chunk(tmp_path, 1, version=3, marker=2.0)
+    bad = dict(np.load(tmp_path / "chunk_00001.npz"))
+    bad["stamp"] = 0.2 * np.arange(3)
+    np.savez(tmp_path / "chunk_00001.npz", **bad)
+    ro = sb.wait_for_sitl_rollout(tmp_path, plant, 3, 1.0, poll_s=0.01)
+    assert ro["p0"][0, 0, 0] == 1.0
 
 
 def test_wait_picks_newest_complete_matching_chunk(setup, tmp_path):

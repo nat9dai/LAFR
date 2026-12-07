@@ -168,7 +168,8 @@ class ParallelResidualModuleMLP:
     def dataset_preprocess(self, quiet=False):
         """Normalize the 31-column dataset and split into integrator inputs/targets.
 
-        Layout: ``p(3) | vec_R(9) | v(3) | c(1) | omega(3) | v_meas(3) | R_meas_flat(9)``.
+        Layout: ``p(3) | vec_R(9) | v(3) | c(1) | omega(3) | v_meas(3) | R_meas_flat(9)``,
+        plus an optional 32nd column: the transition's measured dt [s].
         Inputs are normalized per-dim except vec_R, which is left raw (already
         bounded on SO(3)). Targets v_meas, R_meas are kept in physical units;
         the AD-through-integrator loss defines the discrepancy in metric space.
@@ -208,6 +209,8 @@ class ParallelResidualModuleMLP:
             "v_kp1": v_meas,
             "R_kp1_flat": R_meas_flat,
         }
+        if d.shape[1] == 32:
+            y_dict["dt"] = d[:, 31:32]
 
         self.dataset_dict = {"X": X, "y_dict": y_dict}
         self.norm_stats = {
@@ -351,8 +354,8 @@ class ParallelResidualModuleMLP:
 
     def set_dataset(self, dataset: np.ndarray, test_dataset=None, quiet=False):
         assert isinstance(dataset, np.ndarray) and dataset.ndim == 2
-        assert dataset.shape[1] == self.expected_dataset_dim, (
-            f"Dataset shape {dataset.shape} does not match expected {self.expected_dataset_dim}"
+        assert dataset.shape[1] in (self.expected_dataset_dim, self.expected_dataset_dim + 1), (
+            f"Dataset shape {dataset.shape} does not match expected {self.expected_dataset_dim} (+1 dt column)"
         )
         self.dataset = dataset
         if not quiet:
@@ -360,7 +363,7 @@ class ParallelResidualModuleMLP:
 
         if test_dataset is not None:
             assert isinstance(test_dataset, np.ndarray) and test_dataset.ndim == 2
-            assert test_dataset.shape[1] == self.expected_dataset_dim
+            assert test_dataset.shape[1] == dataset.shape[1]
             self.test_dataset = test_dataset
             print("[RESIDUAL MODULE MLP] Test dataset set.")
 
@@ -399,6 +402,8 @@ def _loss(preds, raw_inputs, dt, params, spectral_lambda):
 
     a_res = preds["a_res"]
     omega_res = preds["omega_res"]
+    # Per-transition dt when measured (SITL/real sensors are not on a 20 ms grid).
+    dts = raw_inputs["dt"][..., 0] if "dt" in raw_inputs else jnp.full(a_res.shape[0], dt)
 
     p_k = raw_inputs["p_k"]
     R_k = raw_inputs["R_k"].reshape(-1, 3, 3)
@@ -410,17 +415,17 @@ def _loss(preds, raw_inputs, dt, params, spectral_lambda):
 
     g_world = jnp.array([0.0, 0.0, -9.81])
 
-    def step_one(p, R, v, a_res_i, w_res_i, c_i, w_cmd_i):
+    def step_one(p, R, v, a_res_i, w_res_i, c_i, w_cmd_i, dt_i):
         def a_fn(p_s, R_s, v_s):
             return g_world + R_s @ jnp.array([0.0, 0.0, c_i]) + a_res_i
 
         def omega_fn(p_s, R_s, v_s):
             return w_cmd_i + w_res_i
 
-        return quadrotor_dyn_rk4(p, R, v, a_fn, omega_fn, dt)
+        return quadrotor_dyn_rk4(p, R, v, a_fn, omega_fn, dt_i)
 
     p_hat, R_hat, v_hat = jax.vmap(step_one)(
-        p_k, R_k, v_k, a_res, omega_res, c_k, omega_k
+        p_k, R_k, v_k, a_res, omega_res, c_k, omega_k, dts
     )
 
     loss_v = jnp.mean(jnp.sum((v_hat - v_meas) ** 2, axis=-1))

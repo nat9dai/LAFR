@@ -92,7 +92,7 @@ def test_sitl_pipeline_smoke(monkeypatch, tmp_path, flyer):
     ex = tmp_path / "ex"
     assert (ex / "policy_v000.npz").exists() and (ex / "policy_v001.npz").exists()
     assert len((run_dir / "metrics.csv").read_text().strip().splitlines()) == 1 + 2  # header + v0 + final v1
-    assert np.load(run_dir / "dataset_v000.npy").shape == (32, 31)
+    assert np.load(run_dir / "dataset_v000.npy").shape == (32, 32)
 
 
 def test_sitl_pipeline_rollback(monkeypatch, tmp_path, flyer):
@@ -122,7 +122,7 @@ def test_fit_residual_all_chunks(tmp_path):
     rec = sf.FlightRecorder(ex, chunk_steps=8)
     rng = np.random.default_rng(0)
     for k in range(20):  # 2 complete chunks (8 transitions each) + a 3-record partial after the switch
-        stamp = 0.02 * k + (0.01 if k == 5 else 0.0)  # bad dt around record 5 drops 2 transitions
+        stamp = 0.02 * k + (0.02 if k == 5 else 0.0)  # gap + duplicate around record 5 drop 2 transitions
         rec.append(stamp=stamp, phase_t=0.02 * k, p=rng.normal(size=3), R=np.eye(3), v=rng.normal(size=3),
                    omega=np.zeros(3), last_actions=np.full((2, 4), 12.5), command=np.full(4, 12.5),
                    applied=np.array([12.5, 0, 0, 0]), version=0 if k < 17 else 1, alpha=1.0)

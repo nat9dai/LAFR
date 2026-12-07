@@ -147,3 +147,20 @@ def test_loads_in_system_python_without_lafr():
     )
     out = subprocess.run(["/usr/bin/python3", "-c", code, sf.__file__], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "0.239"
+
+
+def test_act_schedule_averages_period_on_8ms_grid():
+    next_us, acted = None, []
+    for stamp in range(0, 400_000, 8000):  # SITL EKF odometry every 8 ms
+        due, next_us = sf.act_due(stamp, next_us, 20_000)
+        if due:
+            acted.append(stamp)
+    steps = np.diff(acted)
+    assert set(steps.tolist()) <= {16_000, 24_000}
+    assert abs(steps.mean() - 20_000) < 500
+
+
+def test_act_schedule_resyncs_after_a_gap():
+    due, nxt = sf.act_due(0, None, 20_000)
+    due, nxt = sf.act_due(500_000, nxt, 20_000)
+    assert due and nxt == 520_000

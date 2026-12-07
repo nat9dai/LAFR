@@ -110,6 +110,16 @@ def policy_action(bundle: PolicyBundle, p, R, v, last_actions, phase_t: float) -
     return np.clip(mlp_forward(bundle.weights, x), bundle.act_low, bundle.act_high)
 
 
+def act_due(stamp_us: int, next_us: Optional[int], period_us: int) -> Tuple[bool, int]:
+    """Act on a fixed PX4-time schedule: (act now?, next target). On the 8 ms SITL EKF grid a
+    20 ms period gives 24/16 ms steps that average 20 ms; resyncs after a gap of one period."""
+    if next_us is None or stamp_us - next_us >= period_us:
+        return True, stamp_us + period_us
+    if stamp_us >= next_us:
+        return True, next_us + period_us
+    return False, next_us
+
+
 def throttle_to_thrust(eta: float, curve) -> float:
     a, b, c = curve
     return float(a * eta * eta + b * eta + c)
