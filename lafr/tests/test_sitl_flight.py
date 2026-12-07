@@ -181,3 +181,30 @@ def test_flight_data_present(tmp_path):
     assert not sf.flight_data_present(tmp_path)
     (tmp_path / "chunk_00000_partial.npz").write_bytes(b"")
     assert sf.flight_data_present(tmp_path)
+
+
+def rot(axis, deg):
+    from scipy.spatial.transform import Rotation as Rot
+
+    return Rot.from_rotvec(np.radians(deg) * np.asarray(axis, float)).as_matrix()
+
+
+def test_level_command_is_hover_when_level_and_still():
+    a = sf.level_command(np.eye(3), np.zeros(3), hover_thrust=12.547)
+    assert np.allclose(a, [12.547, 0.0, 0.0, 0.0], atol=1e-9)
+
+
+def test_level_command_rotates_back_toward_level():
+    for axis, deg in (([0, 1, 0], 30), ([1, 0, 0], -45), ([1, 1, 0], 60)):
+        R = rot(axis, deg)
+        a = sf.level_command(R, np.zeros(3), hover_thrust=12.547)
+        w = a[1:]
+        assert a[3] == 0.0 and np.all(np.abs(w) <= 6.0)
+        R_next = R @ rot(w / np.linalg.norm(w), np.degrees(np.linalg.norm(w) * 0.02))
+        assert R_next[2, 2] > R[2, 2]  # body z moved toward world up
+        assert a[0] > 12.547  # tilted: more thrust to hold altitude
+
+
+def test_level_command_brakes_a_fall():
+    assert sf.level_command(np.eye(3), np.array([0, 0, -1.0]), hover_thrust=12.547)[0] > 12.547
+    assert sf.level_command(np.eye(3), np.array([0, 0, 1.0]), hover_thrust=12.547)[0] < 12.547

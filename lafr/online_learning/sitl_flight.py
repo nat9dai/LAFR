@@ -131,6 +131,24 @@ def act_due(stamp_us: int, next_us: Optional[int], period_us: int) -> Tuple[bool
     return False, next_us
 
 
+def level_command(R, v, hover_thrust: float, k_att: float = 6.0, k_vz: float = 2.0,
+                  rate_max: float = 6.0) -> np.ndarray:
+    """Recovery action [thrust N, wx, wy, wz rad/s]: roll/pitch back to level, no yaw rate, hold altitude.
+
+    R: (3, 3) body FLU -> world ENU. v: (3,) world velocity [m/s]. A 45 deg tilt levels in ~0.5 s.
+    """
+    R = np.asarray(R, dtype=np.float64)
+    z_b = R[:, 2]
+    axis = np.cross(z_b, [0.0, 0.0, 1.0])  # world axis that turns body z up
+    tilt = float(np.arctan2(np.linalg.norm(axis), z_b[2]))
+    w = np.zeros(3)
+    if tilt > 1e-9:
+        w = np.clip(k_att * tilt * (R.T @ axis) / np.linalg.norm(axis), -rate_max, rate_max)
+    w[2] = 0.0
+    thrust = hover_thrust * (1.0 - k_vz * float(v[2]) / 9.81) / max(z_b[2], 0.5)
+    return np.array([thrust, w[0], w[1], w[2]])
+
+
 def throttle_to_thrust(eta: float, curve) -> float:
     a, b, c = curve
     return float(a * eta * eta + b * eta + c)
