@@ -131,6 +131,17 @@ def act_due(stamp_us: int, next_us: Optional[int], period_us: int) -> Tuple[bool
     return False, next_us
 
 
+def soft_start_rate(t: float, ramp_s: float) -> float:
+    """Reference clock rate after engage: 0 -> 1 over ramp_s [s] (raised cosine), then 1.
+
+    The figure-8 never stops, so starting it at full speed from hover makes the policy slam the
+    rate limits; slowing its clock (phase += rate * dt, ref velocity * rate) eases the drone in.
+    """
+    if ramp_s <= 0.0 or t >= ramp_s:
+        return 1.0
+    return 0.5 * (1.0 - float(np.cos(np.pi * max(t, 0.0) / ramp_s)))
+
+
 def level_command(R, v, hover_thrust: float, k_att: float = 6.0, k_vz: float = 2.0,
                   rate_max: float = 6.0) -> np.ndarray:
     """Recovery action [thrust N, wx, wy, wz rad/s]: roll/pitch back to level, no yaw rate, hold altitude.

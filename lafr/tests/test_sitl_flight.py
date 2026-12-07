@@ -208,3 +208,12 @@ def test_level_command_rotates_back_toward_level():
 def test_level_command_brakes_a_fall():
     assert sf.level_command(np.eye(3), np.array([0, 0, -1.0]), hover_thrust=12.547)[0] > 12.547
     assert sf.level_command(np.eye(3), np.array([0, 0, 1.0]), hover_thrust=12.547)[0] < 12.547
+
+
+def test_soft_start_rate_ramps_smoothly_to_full_speed():
+    assert sf.soft_start_rate(0.0, 2.0) == 0.0
+    assert sf.soft_start_rate(1.0, 2.0) == pytest.approx(0.5)
+    assert sf.soft_start_rate(2.0, 2.0) == 1.0 and sf.soft_start_rate(9.0, 2.0) == 1.0
+    r = [sf.soft_start_rate(t, 2.0) for t in np.linspace(0, 2, 41)]
+    assert all(b >= a for a, b in zip(r, r[1:]))
+    assert sf.soft_start_rate(0.3, 0.0) == 1.0  # ramp off
