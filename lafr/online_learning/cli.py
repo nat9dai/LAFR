@@ -64,7 +64,7 @@ class PipelineConfig:
     # sim: simulated plant (rollout_real_world); sitl: chunks flown by lafr_node in PX4 SITL.
     plant: str = "sim"
     exchange_dir: str | None = None
-    residual_final_epochs: int = 500
+    residual_final_epochs: int = 50
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
@@ -189,8 +189,8 @@ def parse_args() -> argparse.Namespace:
                         help="sim: simulated plant; sitl: data flown by lafr_node in PX4 SITL")
     parser.add_argument("--exchange-dir", type=str, default=None,
                         help="--plant sitl: empty dir shared with lafr_node (bundles out, chunks in)")
-    parser.add_argument("--residual-final-epochs", type=int, default=500,
-                        help="--plant sitl: epochs of the final residual fit over all flown chunks")
+    parser.add_argument("--residual-final-epochs", type=int, default=50,
+                        help="--plant sitl: passes over all flown chunks in the final residual fit")
     parser.add_argument("--smoke", action="store_true",
                         help="override sizes for a quick import/JIT sanity run")
     cfg_probe, _ = parser.parse_known_args()

@@ -103,11 +103,22 @@ def remap_phase(phase_t: float, alpha_old: float, alpha_new: float, t_raw: float
     return (raw % t_raw) * alpha_new
 
 
+def clip_action(bundle: PolicyBundle, raw) -> np.ndarray:
+    """Clip to the action bounds; a non-finite output is returned as is so abort_reason fires."""
+    raw = np.asarray(raw, dtype=np.float64)
+    return np.clip(raw, bundle.act_low, bundle.act_high) if np.all(np.isfinite(raw)) else raw
+
+
+def flight_data_present(exchange_dir) -> bool:
+    """True if the dir already holds flown chunks, i.e. it belongs to an earlier run."""
+    return Path(exchange_dir).is_dir() and any(Path(exchange_dir).glob("chunk_*.npz"))
+
+
 def policy_action(bundle: PolicyBundle, p, R, v, last_actions, phase_t: float) -> np.ndarray:
     k = ref_index(phase_t, bundle.alpha, bundle.t_raw, bundle.dt, len(bundle.ref_pos))
     obs = build_obs(p, R, v, last_actions, bundle.ref_pos[k], bundle.ref_vel[k])
     x = normalize_obs(obs, bundle.obs_low, bundle.obs_high)
-    return np.clip(mlp_forward(bundle.weights, x), bundle.act_low, bundle.act_high)
+    return clip_action(bundle, mlp_forward(bundle.weights, x))
 
 
 def act_due(stamp_us: int, next_us: Optional[int], period_us: int) -> Tuple[bool, int]:

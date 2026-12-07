@@ -2,7 +2,8 @@
 base_cfg: lafr/cfg/base_charpi.yaml
 # The Kolibri Betaflight plant model does not apply to Charpi.
 plant_high_fidelity: false
-residual_final_epochs: 500
+# Passes over every flown transition in the final residual fit (~51 passes per online fit).
+residual_final_epochs: 50
 
 # Paper-faithful online residual-learning configuration:
 #   - hybrid quadrotor ODE (rigid body + neural residual) integrated by

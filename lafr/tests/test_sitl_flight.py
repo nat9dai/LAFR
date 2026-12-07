@@ -164,3 +164,20 @@ def test_act_schedule_resyncs_after_a_gap():
     due, nxt = sf.act_due(0, None, 20_000)
     due, nxt = sf.act_due(500_000, nxt, 20_000)
     assert due and nxt == 520_000
+
+
+def test_clip_action_keeps_non_finite_so_abort_fires():
+    b = stub_bundle(0)
+    raw = np.array([np.inf, -np.inf, 0.0, 0.0])
+    a = sf.clip_action(b, raw)
+    assert not np.all(np.isfinite(a))
+    assert sf.abort_reason(np.zeros(3) + [0, 0, 1.2], np.array([0, 0, 1.2]), a) is not None
+    assert np.allclose(sf.clip_action(b, np.array([99.0, -9.0, 0.5, 0.0])), [42.47, -6.0, 0.5, 0.0])
+
+
+def test_flight_data_present(tmp_path):
+    assert not sf.flight_data_present(tmp_path / "missing")
+    (tmp_path / "policy_v000.npz").write_bytes(b"")
+    assert not sf.flight_data_present(tmp_path)
+    (tmp_path / "chunk_00000_partial.npz").write_bytes(b"")
+    assert sf.flight_data_present(tmp_path)

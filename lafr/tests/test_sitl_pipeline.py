@@ -19,8 +19,9 @@ CFG = f"{LAFR_PATH}/cfg/online_charpi.yaml"
 class FakeFlyer(threading.Thread):
     """Flies the newest bundle in the nominal model and records chunks like lafr_node does."""
 
-    def __init__(self, ex, abort_versions=()):
+    def __init__(self, ex, abort_versions=(), abort_when=None):
         super().__init__(daemon=True)
+        self.abort_when = dict(abort_when or {})  # version -> callable; abort once it returns True
         cfg = yaml.safe_load(open(CFG))
         self.env = make_raw_env(cfg, high_fidelity=False, forward_residual=False, from_start=True, max_steps=10)
         self.ex, self.abort_versions, self.stop = ex, set(abort_versions), threading.Event()
@@ -43,6 +44,12 @@ class FakeFlyer(threading.Thread):
                 if b.version in self.abort_versions:
                     rec.abort("fake abort", b.version, b.alpha)
                     continue
+            when = self.abort_when.get(b.version)
+            if when is not None and when():
+                rec.abort("fake abort while training", b.version, b.alpha)
+                self.abort_versions.add(b.version)
+                del self.abort_when[b.version]
+                continue
             if b.version in self.abort_versions or per_version.get(b.version, 0) >= 3 * (b.chunk_steps + 1):
                 time.sleep(0.05)  # enough data for this version; wait for the next bundle
                 continue
@@ -57,11 +64,24 @@ class FakeFlyer(threading.Thread):
             phase, k = phase + 0.02, k + 1
 
 
-def run_pipeline(monkeypatch, tmp_path, *extra):
+@pytest.fixture(scope="session")
+def base_ckpt(tmp_path_factory):
+    import argparse
+
+    from lafr.scripts.train import train_base_policy
+
+    run = train_base_policy(argparse.Namespace(
+        task="tracking", log_dir=str(tmp_path_factory.mktemp("base")), cfg=f"{LAFR_PATH}/cfg/base_charpi.yaml",
+        seed=0, num_envs=8, num_epochs=2, lr=None, no_rerun=True))
+    return str(run / "policy_params")
+
+
+def run_pipeline(monkeypatch, tmp_path, *extra, base=None):
     from lafr.online_learning import run_pipeline as rp
 
+    policy = ["--base-policy-dir", base, "--skip-base-training"] if base else []
     argv = ["run_pipeline", "--cfg", CFG, "--plant", "sitl", "--exchange-dir", str(tmp_path / "ex"),
-            "--output-dir", str(tmp_path / "out"), "--no-record-rerun", "--fresh-policy", "--no-jit-warmup",
+            "--output-dir", str(tmp_path / "out"), "--no-record-rerun", *policy, "--no-jit-warmup",
             "--iterations", "1", "--collect-steps", "32", "--policy-envs", "2", "--policy-epochs", "1",
             "--residual-epochs", "1", "--residual-batch-size", "16", "--residual-models", "2",
             "--residual-final-epochs", "2", "--no-show-bptt-progress", *extra]
@@ -86,18 +106,18 @@ def flyer(tmp_path):
         f.stop.set()
 
 
-def test_sitl_pipeline_smoke(monkeypatch, tmp_path, flyer):
+def test_sitl_pipeline_smoke(monkeypatch, tmp_path, flyer, base_ckpt):
     flyer()
-    run_dir = run_pipeline(monkeypatch, tmp_path)
+    run_dir = run_pipeline(monkeypatch, tmp_path, base=base_ckpt)
     ex = tmp_path / "ex"
     assert (ex / "policy_v000.npz").exists() and (ex / "policy_v001.npz").exists()
     assert len((run_dir / "metrics.csv").read_text().strip().splitlines()) == 1 + 2  # header + v0 + final v1
     assert np.load(run_dir / "dataset_v000.npy").shape == (32, 32)
 
 
-def test_sitl_pipeline_rollback(monkeypatch, tmp_path, flyer):
+def test_sitl_pipeline_rollback(monkeypatch, tmp_path, flyer, base_ckpt):
     flyer(abort_versions={1})
-    run_dir = run_pipeline(monkeypatch, tmp_path, "--iterations", "2")
+    run_dir = run_pipeline(monkeypatch, tmp_path, "--iterations", "2", base=base_ckpt)
     rollbacks = [json.loads(line) for line in (run_dir / "rollbacks.jsonl").read_text().splitlines()]
     assert rollbacks[0]["aborted_version"] == 1 and rollbacks[0]["restored_version"] == 0
     v0, v2 = (sf.load_bundle(tmp_path / "ex" / f"policy_v00{i}.npz") for i in (0, 2))
@@ -132,7 +152,79 @@ def test_fit_residual_all_chunks(tmp_path):
     assert rows == 8 + 8 + 2 - 2
 
 
-def test_sitl_pipeline_writes_final_residual(monkeypatch, tmp_path, flyer):
+def test_sitl_pipeline_writes_final_residual(monkeypatch, tmp_path, flyer, base_ckpt):
     flyer()
-    run_dir = run_pipeline(monkeypatch, tmp_path)
+    run_dir = run_pipeline(monkeypatch, tmp_path, base=base_ckpt)
     assert (run_dir / "residuals" / "final").exists()
+
+
+def test_abort_while_training_rolls_back_instead_of_publishing(monkeypatch, tmp_path, flyer, base_ckpt):
+    learner_has_v1_data = lambda: any((tmp_path / "out").glob("*/dataset_v001.npy"))
+    flyer(abort_when={1: learner_has_v1_data})
+    run_dir = run_pipeline(monkeypatch, tmp_path, "--iterations", "2", base=base_ckpt)
+    rollbacks = [json.loads(line) for line in (run_dir / "rollbacks.jsonl").read_text().splitlines()]
+    assert rollbacks[0]["aborted_version"] == 1 and rollbacks[0]["restored_version"] == 0
+    v0, v2 = (sf.load_bundle(tmp_path / "ex" / f"policy_v00{i}.npz") for i in (0, 2))
+    assert all(np.allclose(a[0], b[0]) for a, b in zip(v0.weights, v2.weights))
+
+
+def test_repeated_aborts_fall_back_past_aborted_copies(monkeypatch, tmp_path, flyer, base_ckpt):
+    flyer(abort_versions={2, 3})
+    run_dir = run_pipeline(monkeypatch, tmp_path, "--iterations", "3", "--ats-error-threshold", "100",
+                           base=base_ckpt)
+    rollbacks = [json.loads(line) for line in (run_dir / "rollbacks.jsonl").read_text().splitlines()]
+    assert [(r["aborted_version"], r["restored_version"]) for r in rollbacks] == [(2, 1), (3, 0)]
+
+
+def test_wait_messages_visible_in_quiet_mode(monkeypatch, tmp_path, flyer, base_ckpt, capsys):
+    from lafr.online_learning import run_pipeline as rp
+    from lafr.online_learning.tui import CONSOLE
+
+    real_wait = rp.wait_for_sitl_rollout
+
+    def chatty_wait(*a, **kw):
+        CONSOLE.print("probe: waiting for a chunk")
+        return real_wait(*a, **kw)
+
+    monkeypatch.setattr(rp, "wait_for_sitl_rollout", chatty_wait)
+    flyer()
+    run_pipeline(monkeypatch, tmp_path, "--quiet-terminal", base=base_ckpt)
+    assert "probe: waiting for a chunk" in capsys.readouterr().out
+
+
+def test_sitl_refuses_missing_base_policy(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="TYPO"):
+        run_pipeline(monkeypatch, tmp_path, base=str(tmp_path / "TYPO" / "policy_params"))
+
+
+def test_sitl_refuses_fresh_policy(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="fresh"):
+        run_pipeline(monkeypatch, tmp_path, "--fresh-policy")
+
+
+def test_final_fit_runs_full_passes_and_skips_empty_chunks(tmp_path, monkeypatch):
+    from lafr.online_learning import fit_residual as fr
+
+    cfg = yaml.safe_load(open(CFG))
+    env = make_raw_env(cfg, high_fidelity=False, forward_residual=False, from_start=True, max_steps=10)
+    ex = tmp_path / "ex"
+    ex.mkdir()
+    rec = sf.FlightRecorder(ex, chunk_steps=8)
+    for k in range(9):
+        rec.append(stamp=0.02 * k, phase_t=0.02 * k, p=np.full(3, 0.1 * k), R=np.eye(3), v=np.ones(3),
+                   omega=np.zeros(3), last_actions=np.full((2, 4), 12.5), command=np.full(4, 12.5),
+                   applied=np.array([12.5, 0, 0, 0]), version=0, alpha=1.0)
+    for k, stamp in enumerate((1.0, 1.5)):  # a 2-record partial whose only step is a gap
+        rec.append(stamp=stamp, phase_t=stamp, p=np.zeros(3), R=np.eye(3), v=np.zeros(3), omega=np.zeros(3),
+                   last_actions=np.zeros((2, 4)), command=np.zeros(4), applied=np.zeros(4), version=1, alpha=1.0)
+    rec.close()
+    seen = {}
+
+    def fake_train(dataset, *, num_models, epochs, batch_size, dt, spectral_lambda):
+        seen.update(rows=len(dataset), steps=epochs)
+        return {"model_params": {}, "norm_stats": {}}, 0.0
+
+    monkeypatch.setattr(fr, "train_residual_model", fake_train)
+    path, rows = fr.fit_residual(ex, tmp_path / "out", env, epochs=5, num_models=2, batch_size=3, spectral_lambda=0.0)
+    assert rows == seen["rows"] == 8
+    assert seen["steps"] == 5 * 3  # 5 passes over 8 rows in batches of 3

@@ -62,6 +62,7 @@ from lafr.online_learning.pipeline import (
 )
 from lafr.online_learning.fit_residual import fit_residual
 from lafr.online_learning.sitl_bridge import (
+    is_aborted,
     load_thrust_curve,
     make_bundle,
     prepare_exchange_dir,
@@ -155,6 +156,9 @@ def main() -> None:
     key = jax.random.PRNGKey(pipe_cfg.seed)
     key, key_policy = jax.random.split(key)
     checkpoint = None if (args.fresh_policy or (args.smoke and args.base_policy_dir is None)) else resolve_policy_checkpoint(pipe_cfg.base_policy_dir)
+    if sitl and (checkpoint is None or not checkpoint.exists()):
+        raise SystemExit(f"--plant sitl flies a trained base policy only; got "
+                         f"{checkpoint or 'a fresh policy (--fresh-policy / --smoke)'} which does not exist")
     model, params, feature_list = run_with_status(
         "Load base policy",
         lambda: init_policy(
@@ -207,6 +211,26 @@ def main() -> None:
         publish(0, train_state.params, current_time_scale)
         good = {0: published[0]}  # versions that flew within the ATS error threshold
 
+        def rollback(iteration: int) -> None:
+            """The flying version aborted: forget it (and copies of it), republish the newest good one."""
+            nonlocal bundle_version, train_state, current_time_scale
+            aborted, bad = bundle_version, published[bundle_version][0]
+            for v in [v for v, (p, _) in good.items() if p is bad]:
+                del good[v]
+            if not good:
+                raise SystemExit(f"policy v{aborted} aborted and it is the base policy: nothing to roll back to")
+            restored = max(good)
+            params, current_time_scale = good[restored]
+            train_state = make_train_state(model, params, pipe_cfg.lr)
+            bundle_version += 1
+            publish(bundle_version, params, current_time_scale)
+            good[bundle_version] = published[bundle_version]
+            with (run_dir / "rollbacks.jsonl").open("a") as f:
+                f.write(json.dumps({"iteration": iteration, "aborted_version": aborted,
+                                    "restored_version": restored, "alpha": current_time_scale}) + "\n")
+            CONSOLE.print(f"[bold red]Policy v{aborted} aborted in flight[/bold red]: rolled back to "
+                          f"v{restored} (alpha={current_time_scale:.3f}), republished as v{bundle_version}")
+
     ats_step = (
         build_ats_step(learner_raw, model, pipe_cfg)
         if pipe_cfg.update_time_scale and not time_scale_schedule
@@ -248,19 +272,10 @@ def main() -> None:
                 f"  - wait for SITL flight of policy v{bundle_version} ({pipe_cfg.collect_steps} steps)",
                 lambda: wait_for_sitl_rollout(exchange_dir, real_raw, bundle_version, current_time_scale),
                 quiet=quiet,
+                suppress_output=False,
             )
             if rollout is None:
-                restored = max(good)
-                params, current_time_scale = good[restored]
-                train_state = make_train_state(model, params, pipe_cfg.lr)
-                aborted, bundle_version = bundle_version, bundle_version + 1
-                publish(bundle_version, params, current_time_scale)
-                good[bundle_version] = published[bundle_version]
-                with (run_dir / "rollbacks.jsonl").open("a") as f:
-                    f.write(json.dumps({"iteration": version, "aborted_version": aborted,
-                                        "restored_version": restored, "alpha": current_time_scale}) + "\n")
-                CONSOLE.print(f"[bold red]Policy v{aborted} aborted in flight[/bold red]: rolled back to "
-                              f"v{restored} (alpha={current_time_scale:.3f}), republished as v{bundle_version}")
+                rollback(version)
                 continue
             if _rollout_tracking_rmse(real_raw, rollout) < pipe_cfg.ats_error_threshold:
                 good[bundle_version] = published[bundle_version]
@@ -400,8 +415,11 @@ def main() -> None:
         np.save(run_dir / f"time_scales_v{version:03d}.npy", time_scales)
         save_policy(run_dir, version + 1, train_state.params, feature_list, current_time_scale)
         if sitl:
-            bundle_version += 1
-            publish(bundle_version, train_state.params, current_time_scale)
+            if is_aborted(exchange_dir, bundle_version):  # it aborted while we trained on its chunk
+                rollback(version)
+            else:
+                bundle_version += 1
+                publish(bundle_version, train_state.params, current_time_scale)
 
         total_s = time.perf_counter() - iter_start
         row = build_collection_row(

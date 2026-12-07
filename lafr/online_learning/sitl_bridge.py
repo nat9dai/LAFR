@@ -93,7 +93,7 @@ def chunk_to_rollout(chunk: dict, raw_env: StateTrajTrackingEnv) -> dict[str, An
     }
 
 
-def _aborted(exchange_dir: Path, version: int) -> bool:
+def is_aborted(exchange_dir: Path, version: int) -> bool:
     return any(json.loads(p.read_text())["version"] == version for p in exchange_dir.glob("abort_*.json"))
 
 
@@ -106,7 +106,7 @@ def wait_for_sitl_rollout(exchange_dir, raw_env: StateTrajTrackingEnv, version: 
     start = last_log = time.monotonic()
     skipped: set[Path] = set()
     while True:
-        if _aborted(exchange_dir, version):
+        if is_aborted(exchange_dir, version):
             return None
         chunks = sorted(p for p in exchange_dir.glob("chunk_*.npz") if not p.stem.endswith("_partial"))
         for path in reversed(chunks):
