@@ -9,12 +9,33 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import yaml
 
+from lafr import LAFR_PATH
 from lafr.envs.state_traj_tracking_env import EnvState, StateTrajTrackingEnv
 from lafr.objects import TrajColumns
 from lafr.online_learning.env_setup import make_ref_args
 from lafr.online_learning.sitl_flight import PolicyBundle
 from lafr.online_learning.tui import CONSOLE
+
+
+def prepare_exchange_dir(path: str | None) -> Path:
+    """Create the run's exchange dir; refuse a used one so old bundles/chunks never mix in."""
+    if path is None:
+        raise SystemExit("--plant sitl needs --exchange-dir (an empty directory shared with lafr_node)")
+    ex = Path(path).expanduser()
+    if ex.exists() and any(ex.iterdir()):
+        raise SystemExit(f"exchange dir {ex} is not empty (one run per directory); pass a new --exchange-dir")
+    ex.mkdir(parents=True, exist_ok=True)
+    return ex
+
+
+def load_thrust_curve(drone_name: str) -> list[float]:
+    path = Path(LAFR_PATH) / "objects" / "quadrotor_files" / f"{drone_name}.yaml"
+    curve = yaml.safe_load(path.read_text()).get("thrust_curve")
+    if curve is None:
+        raise SystemExit(f"{path} has no thrust_curve; --plant sitl needs it to command PX4 throttle")
+    return [float(c) for c in curve]
 
 
 def make_bundle(version: int, params: Any, raw_env: StateTrajTrackingEnv, alpha: float, thrust_curve,

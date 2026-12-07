@@ -61,6 +61,10 @@ class PipelineConfig:
     policy_anchor_omega_std: float = 0.05
     policy_anchor_yaw_scale: float = 0.05
     policy_anchor_pitch_roll_scale: float = 0.05
+    # sim: simulated plant (rollout_real_world); sitl: chunks flown by lafr_node in PX4 SITL.
+    plant: str = "sim"
+    exchange_dir: str | None = None
+    residual_final_epochs: int = 500
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
@@ -181,6 +185,12 @@ def parse_args() -> argparse.Namespace:
                         help="yaw rotation noise scale around each anchored real state")
     parser.add_argument("--policy-anchor-pitch-roll-scale", type=float, default=0.05,
                         help="pitch/roll rotation noise scale around each anchored real state")
+    parser.add_argument("--plant", choices=("sim", "sitl"), default="sim",
+                        help="sim: simulated plant; sitl: data flown by lafr_node in PX4 SITL")
+    parser.add_argument("--exchange-dir", type=str, default=None,
+                        help="--plant sitl: empty dir shared with lafr_node (bundles out, chunks in)")
+    parser.add_argument("--residual-final-epochs", type=int, default=500,
+                        help="--plant sitl: epochs of the final residual fit over all flown chunks")
     parser.add_argument("--smoke", action="store_true",
                         help="override sizes for a quick import/JIT sanity run")
     cfg_probe, _ = parser.parse_known_args()
@@ -238,6 +248,9 @@ def build_pipeline_config(args: argparse.Namespace, online_cfg: dict[str, Any]) 
         policy_anchor_omega_std=float(args.policy_anchor_omega_std),
         policy_anchor_yaw_scale=float(args.policy_anchor_yaw_scale),
         policy_anchor_pitch_roll_scale=float(args.policy_anchor_pitch_roll_scale),
+        plant=str(args.plant),
+        exchange_dir=args.exchange_dir,
+        residual_final_epochs=int(args.residual_final_epochs),
     )
     if args.smoke:
         return PipelineConfig(

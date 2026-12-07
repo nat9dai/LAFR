@@ -51,6 +51,7 @@ from lafr.online_learning.io import (
 )
 from lafr.online_learning.pipeline import (
     build_ats_step,
+    _rollout_tracking_rmse,
     build_collection_row,
     make_residual_dataset,
     rollout_real_world,
@@ -59,6 +60,13 @@ from lafr.online_learning.pipeline import (
     update_time_scale_with_ats,
     warmup_pipeline_jit,
 )
+from lafr.online_learning.sitl_bridge import (
+    load_thrust_curve,
+    make_bundle,
+    prepare_exchange_dir,
+    wait_for_sitl_rollout,
+)
+from lafr.online_learning.sitl_flight import save_bundle
 from lafr.online_learning.rerun_logging import (
     log_drone_asset_to_rerun,
     log_rollout_to_rerun,
@@ -93,6 +101,10 @@ def main() -> None:
         args.base_policy_dir = run_base_training(args)
 
     pipe_cfg = build_pipeline_config(args, cfg)
+    sitl = pipe_cfg.plant == "sitl"
+    if sitl:
+        exchange_dir = prepare_exchange_dir(pipe_cfg.exchange_dir)
+        thrust_curve = load_thrust_curve(cfg["env"].get("drone_name", "kolibri"))
     bptt_algos.ENABLE_PROFILING = bool(pipe_cfg.profile_bptt)
     bptt_algos.ENABLE_PROGRESS_LOGGING = bool(pipe_cfg.show_bptt_progress)
     quiet = bool(pipe_cfg.quiet_terminal)
@@ -129,7 +141,7 @@ def main() -> None:
         "Build high-fidelity real-world environment",
         lambda: make_raw_env(
             cfg,
-            high_fidelity=True,
+            high_fidelity=bool(cfg.get("plant_high_fidelity", True)),
             forward_residual=False,
             from_start=pipe_cfg.from_start,
             max_steps=pipe_cfg.collect_steps + 1,
@@ -182,6 +194,17 @@ def main() -> None:
     )
 
     save_policy(run_dir, 0, train_state.params, feature_list, current_time_scale)
+    if sitl:
+        published: dict[int, tuple[Any, float]] = {}
+
+        def publish(bundle_version: int, params: Any, alpha: float) -> None:
+            save_bundle(exchange_dir, make_bundle(bundle_version, params, real_raw, alpha, thrust_curve,
+                                                  pipe_cfg.collect_steps))
+            published[bundle_version] = (params, alpha)
+
+        bundle_version = 0
+        publish(0, train_state.params, current_time_scale)
+        good = {0: published[0]}  # versions that flew within the ATS error threshold
 
     ats_step = (
         build_ats_step(learner_raw, model, pipe_cfg)
@@ -219,23 +242,45 @@ def main() -> None:
 
         key, key_collect = jax.random.split(key)
         collect_start = time.perf_counter()
-        rollout = run_with_status(
-            f"  - collect real-world data ({pipe_cfg.collect_steps} steps)",
-            lambda: rollout_real_world(
-                real_raw,
-                model,
-                train_state.params,
-                num_envs=1,
-                num_steps=pipe_cfg.collect_steps,
-                key=key_collect,
-                wind=pipe_cfg.wind,
-                time_scale=current_time_scale,
-                initial_state=real_collection_state if pipe_cfg.continuous_collection else None,
-                previous_time_scale=real_collection_time_scale if pipe_cfg.continuous_collection else None,
-            ),
-            quiet=quiet,
-        )
-        if pipe_cfg.continuous_collection:
+        if sitl:
+            rollout = run_with_status(
+                f"  - wait for SITL flight of policy v{bundle_version} ({pipe_cfg.collect_steps} steps)",
+                lambda: wait_for_sitl_rollout(exchange_dir, real_raw, bundle_version, current_time_scale),
+                quiet=quiet,
+            )
+            if rollout is None:
+                restored = max(good)
+                params, current_time_scale = good[restored]
+                train_state = make_train_state(model, params, pipe_cfg.lr)
+                aborted, bundle_version = bundle_version, bundle_version + 1
+                publish(bundle_version, params, current_time_scale)
+                good[bundle_version] = published[bundle_version]
+                with (run_dir / "rollbacks.jsonl").open("a") as f:
+                    f.write(json.dumps({"iteration": version, "aborted_version": aborted,
+                                        "restored_version": restored, "alpha": current_time_scale}) + "\n")
+                CONSOLE.print(f"[bold red]Policy v{aborted} aborted in flight[/bold red]: rolled back to "
+                              f"v{restored} (alpha={current_time_scale:.3f}), republished as v{bundle_version}")
+                continue
+            if _rollout_tracking_rmse(real_raw, rollout) < pipe_cfg.ats_error_threshold:
+                good[bundle_version] = published[bundle_version]
+        else:
+            rollout = run_with_status(
+                f"  - collect real-world data ({pipe_cfg.collect_steps} steps)",
+                lambda: rollout_real_world(
+                    real_raw,
+                    model,
+                    train_state.params,
+                    num_envs=1,
+                    num_steps=pipe_cfg.collect_steps,
+                    key=key_collect,
+                    wind=pipe_cfg.wind,
+                    time_scale=current_time_scale,
+                    initial_state=real_collection_state if pipe_cfg.continuous_collection else None,
+                    previous_time_scale=real_collection_time_scale if pipe_cfg.continuous_collection else None,
+                ),
+                quiet=quiet,
+            )
+        if pipe_cfg.continuous_collection and not sitl:
             real_collection_state = rollout["final_state"]
             real_collection_time_scale = current_time_scale
         collection_s = time.perf_counter() - collect_start
@@ -243,6 +288,7 @@ def main() -> None:
             rollout,
             mass=float(real_raw.quadrotor._mass),
             dt=float(real_raw.dt),
+            mask=rollout.get("dt_mask"),
         )
         np.save(run_dir / f"dataset_v{version:03d}.npy", dataset)
 
@@ -352,6 +398,9 @@ def main() -> None:
         np.save(run_dir / f"policy_losses_v{version:03d}.npy", losses)
         np.save(run_dir / f"time_scales_v{version:03d}.npy", time_scales)
         save_policy(run_dir, version + 1, train_state.params, feature_list, current_time_scale)
+        if sitl:
+            bundle_version += 1
+            publish(bundle_version, train_state.params, current_time_scale)
 
         total_s = time.perf_counter() - iter_start
         row = build_collection_row(
