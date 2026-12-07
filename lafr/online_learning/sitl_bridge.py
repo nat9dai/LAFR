@@ -1,0 +1,94 @@
+"""Learner side of the SITL file exchange: publish policy bundles, turn flown chunks into rollouts."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from lafr.envs.state_traj_tracking_env import EnvState, StateTrajTrackingEnv
+from lafr.objects import TrajColumns
+from lafr.online_learning.env_setup import make_ref_args
+from lafr.online_learning.sitl_flight import PolicyBundle
+from lafr.online_learning.tui import CONSOLE
+
+
+def make_bundle(version: int, params: Any, raw_env: StateTrajTrackingEnv, alpha: float, thrust_curve,
+                chunk_steps: int = 250) -> PolicyBundle:
+    layers = params["params"]
+    weights = [(np.asarray(layers[f"Dense_{i}"]["kernel"]), np.asarray(layers[f"Dense_{i}"]["bias"]))
+               for i in range(len(layers))]
+    ref = np.asarray(make_ref_args(raw_env, alpha)[0])
+    return PolicyBundle(
+        version=int(version), weights=weights,
+        obs_low=np.asarray(raw_env.observation_space.low), obs_high=np.asarray(raw_env.observation_space.high),
+        act_low=np.asarray(raw_env.action_space.low), act_high=np.asarray(raw_env.action_space.high),
+        ref_pos=ref[:, TrajColumns.POS.slice], ref_vel=ref[:, TrajColumns.VEL.slice],
+        alpha=float(alpha), t_raw=float(raw_env.T_raw), dt=float(raw_env.dt),
+        num_last_actions=int(raw_env.num_last_actions), chunk_steps=int(chunk_steps),
+        thrust_curve=np.asarray(thrust_curve, dtype=np.float64),
+    )
+
+
+def valid_dt_mask(stamp: np.ndarray, dt: float = 0.02, tol: float = 0.002) -> np.ndarray:
+    """(K-1,) True where a transition's measured PX4 time step is within tol of dt."""
+    return np.abs(np.diff(np.asarray(stamp)) - dt) <= tol + 1e-9
+
+
+def chunk_to_rollout(chunk: dict, raw_env: StateTrajTrackingEnv) -> dict[str, Any]:
+    """K flown records -> the H = K - 1 step rollout dict rollout_real_world returns (num_envs = 1)."""
+    f32 = lambda x: np.asarray(x, dtype=np.float32)
+    p, R, v, omega = f32(chunk["p"]), f32(chunk["R"]), f32(chunk["v"]), f32(chunk["omega"])
+    phase, last, alpha = f32(chunk["phase_t"]), f32(chunk["last_actions"]), float(chunk["alpha"])
+    H = p.shape[0] - 1
+    env1 = lambda x: np.asarray(x)[:, None]
+
+    # Raw uint32 dr_key like env.reset: ATS takes jvp through the state, and typed keys break it.
+    quad = jax.vmap(lambda p_, R_, v_, w_: raw_env.quadrotor.create_state(
+        p=p_, R=R_, v=v_, omega=w_, dr_key=jax.random.PRNGKey(0)))(p[:H], R[:H], v[:H], omega[:H])
+    state_pre = EnvState(
+        time=jnp.asarray(phase[:H]), step_idx=jnp.zeros(H, jnp.int32), quadrotor_state=quad,
+        last_actions=jnp.asarray(last[:H]), init_ref_traj_idx=jnp.zeros(H, jnp.int32),
+        dr_force=jnp.zeros((H, 3), jnp.float32),
+    )
+    return {
+        "p0": env1(p[:H]), "R0": env1(R[:H]), "v0": env1(v[:H]), "time0": env1(phase[:H]),
+        "init_ref_idx0": np.zeros((H, 1), np.int32), "last_actions0": env1(last[:H]),
+        "time1": env1(phase[1:]), "applied_action": env1(f32(chunk["applied"])[:H]),
+        "p1": env1(p[1:]), "R1": env1(R[1:]), "v1": env1(v[1:]), "omega1": env1(omega[1:]),
+        "command_action": env1(f32(chunk["command"])[:H]), "reward": np.zeros((H, 1), np.float32),
+        "state_pre_seq": jax.tree_util.tree_map(lambda x: x[:, None], state_pre),
+        "init_ref_idx": np.zeros(1, np.int32),
+        "ref_traj": np.asarray(make_ref_args(raw_env, alpha)[0]),
+        "time_scale": np.asarray(alpha, dtype=np.float32),
+        "dt_mask": valid_dt_mask(chunk["stamp"], dt=float(raw_env.dt)),
+    }
+
+
+def _aborted(exchange_dir: Path, version: int) -> bool:
+    return any(json.loads(p.read_text())["version"] == version for p in exchange_dir.glob("abort_*.json"))
+
+
+def wait_for_sitl_rollout(exchange_dir, raw_env: StateTrajTrackingEnv, version: int, alpha: float, *,
+                          poll_s: float = 0.2, log_every_s: float = 10.0) -> dict[str, Any] | None:
+    """Block until a complete chunk flown by bundle `version` at `alpha` exists and return it as a
+    rollout (newest one first); None if the flight node aborted that version."""
+    exchange_dir = Path(exchange_dir)
+    start = last_log = time.monotonic()
+    while True:
+        if _aborted(exchange_dir, version):
+            return None
+        chunks = sorted(p for p in exchange_dir.glob("chunk_*.npz") if not p.stem.endswith("_partial"))
+        for path in reversed(chunks):
+            with np.load(path) as z:
+                if int(z["version"]) == version and abs(float(z["alpha"]) - alpha) < 1e-6:
+                    return chunk_to_rollout(dict(z), raw_env)
+        if time.monotonic() - last_log >= log_every_s:
+            last_log = time.monotonic()
+            CONSOLE.print(f"  waiting {last_log - start:.0f}s for a chunk flown by policy v{version} "
+                          f"(alpha={alpha:.3f}) in {exchange_dir} -- is the drone engaged (fff)?")
+        time.sleep(poll_s)

@@ -126,8 +126,9 @@ def make_residual_dataset(
     *,
     mass: float,
     dt: float,
+    mask: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Build the AD-through-integrator training dataset (N, 31).
+    """Build the AD-through-integrator training dataset (N, 31); `mask` keeps only flagged steps.
 
     Columns: ``p(3) | vec(R)(9) | v(3) | c(1) | omega(3) | v1(3) | R1_flat(9)``
     Inputs are paper-faithful zeta = [p, vec(R), v, c, omega]; targets are the
@@ -158,6 +159,8 @@ def make_residual_dataset(
             R1_flat,
         ]
     ).astype(np.float32)
+    if mask is not None:
+        dataset = dataset[np.asarray(mask, dtype=bool).reshape(-1)]
     if dataset.ndim != 2 or dataset.shape[1] != 31:
         raise ValueError(f"Residual dataset must have shape (N, 31), got {dataset.shape}")
     if not np.isfinite(dataset).all():
