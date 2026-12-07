@@ -165,6 +165,9 @@ def make_env(env_cfg: dict[str, Any], policy_cfg: dict[str, Any], *, max_steps: 
         obs_config=build_obs_config(policy_cfg),
         reward_weights=build_reward_weights(policy_cfg),
         nan_guard=bool(env_cfg.get("nan_guard", False)),
+        ref_size=env_cfg.get("ref_size"),
+        ref_yaw_deg=float(env_cfg.get("ref_yaw_deg", 0.0)),
+        ref_center=env_cfg.get("ref_center"),
     )
 
 

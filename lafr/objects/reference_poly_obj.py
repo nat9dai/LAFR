@@ -63,3 +63,24 @@ class ReferencePolyTraj(ReferencePolyTrajBase):
             ref_traj=None,
             max_points=max_points,
         )
+
+    def transformed(self, size, yaw_deg: float, center, dt: float) -> "ReferencePolyTraj":
+        """Rescale the path's xy bounding box to ``size`` [m], rotate it by ``yaw_deg`` about z and
+        move the box centre to ``center`` [m]. Timing is unchanged."""
+        pos = np.asarray(self.precompute(dt)[0].ref_traj)[:, 1:4]
+        lo, hi = pos.min(0), pos.max(0)
+        c, s = np.cos(np.deg2rad(yaw_deg)), np.sin(np.deg2rad(yaw_deg))
+        A = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]) @ np.diag(
+            [size[0] / (hi[0] - lo[0]), size[1] / (hi[1] - lo[1]), 1.0])
+        coef = np.asarray(self.poly_coef) @ A.T  # positions are linear in the coefficients
+        coef[:, -1, :] += np.asarray(center) - A @ ((lo + hi) / 2)  # last row = constant term
+        return type(self)(
+            poly_coef=jnp.asarray(coef),
+            durations=self.durations,
+            time_scale=self.time_scale,
+            num_segments=self.num_segments,
+            degree=self.degree,
+            duration_raw=self.duration_raw,
+            ref_traj=None,
+            max_points=self.max_points,
+        )

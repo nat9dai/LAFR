@@ -108,6 +108,9 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         obs_config: ObsConfig = ObsConfig(),
         reward_weights: RewardWeights = RewardWeights(),
         nan_guard: bool = False,
+        ref_size: Optional[Tuple[float, float]] = None,
+        ref_yaw_deg: float = 0.0,
+        ref_center: Optional[Tuple[float, float, float]] = None,
     ):
         # Sim params
         self.max_steps_in_episode = int(max_steps_in_episode)
@@ -149,6 +152,8 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         self.min_time_scale = float(min_time_scale)
         ref_path = LAFR_PATH + "/objects/reference_traj_files/main_traj.txt"
         self.ref_poly = ReferencePolyTraj.from_txt(ref_path, self.dt, init_time_scale)
+        if ref_size is not None:
+            self.ref_poly = self.ref_poly.transformed(ref_size, ref_yaw_deg, ref_center, self.dt)
         self.T_raw = self.ref_poly.duration_raw
         self.ref_poly, num_ref_points = self.ref_poly.precompute(self.dt)
         self.ref_traj = self.ref_poly.ref_traj
