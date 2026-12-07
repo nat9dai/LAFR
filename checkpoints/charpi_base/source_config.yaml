@@ -1,0 +1,54 @@
+seed: 42
+num_envs: 2048
+num_epochs: 500
+learning_rate: 0.005
+hidden_dims:
+- 256
+- 256
+max_grad_norm: 1.0
+lr_warmup_epochs: 0
+env:
+  drone_name: charpi
+  ref_size:
+  - 4.0
+  - 2.0
+  ref_yaw_deg: 135.0
+  ref_center:
+  - 0.0
+  - 0.0
+  - 1.2
+  eval_max_steps: 999999999
+  dt: 0.02
+  delay: 0.02
+  init_time_scale: 1.0
+  min_time_scale: 0.25
+  forward_sim_time: 1.5
+  high_fidelity_forward: false
+  forward_residual: false
+  backprop_residual: false
+  domain_randomrization:
+    position_std: 0.3
+    velocity_std: 0.5
+    omega_std: 0.1
+    velocity_scale_std: 2.0
+    yaw_scale: 0.1
+    pitch_roll_scale: 0.1
+    dr_force_max: 0.0
+policy:
+  init_hover_bias: true
+  obs_config:
+    include_pos: true
+    include_rot_cols: true
+    include_vel: true
+    include_last_actions: true
+    include_ref_pos: true
+    include_ref_vel: true
+  reward_config:
+    tracking:
+      w_pos: 5.0
+      w_vel: 0.1
+      w_omega: 0.01
+      w_acc: 0.01
+      w_rot: 1.0
+      w_action_hover: 0.05
+      w_action_smooth: 0.4

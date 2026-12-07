@@ -144,6 +144,50 @@ The bundled blueprint sets `sim_time` as the default timeline and pre-lays out a
 | `timeseries/tracking_error` | Position error norm                                              |
 | `timeseries/time_scale`     | Reference time scale α                                          |
 
+## 🚁 Charpi in PX4 SITL + Gazebo
+
+Online LAFR on the Charpi drone, flown through PX4 SITL + Gazebo with the ROS 2 stack in
+[realflight_ws](https://github.com/nat9dai/realflight_ws) (`lafr_node` in `rl_infer`, `lafr.launch.py` in
+`offboard_state_machine`). The drone flies a 4 x 2 m figure-8 at 1.2 m along the 135° diagonal of a
+4 x 4 m room; the learner trains the residual + policy between 5 s flight chunks and hot-swaps new versions.
+Details, safety behaviour and the Gazebo/Vicon topic map: [docs/charpi_sitl.md](docs/charpi_sitl.md).
+
+One-time setup (learner env + ROS packages):
+
+```bash
+conda create -n lafr python=3.11 -y
+~/miniconda3/envs/lafr/bin/pip install -e ~/drone/LAFR"[dev]" "jax[cuda12]==0.10.2"
+cd ~/realflight_ws && source /opt/ros/humble/setup.bash
+colcon build --packages-select rl_infer offboard_state_machine
+```
+
+The base policy is tracked in `checkpoints/charpi_base/policy_params` and used by default. Retrain it
+(~20 s on a GPU) after changing the path (`ref_*`) or `min_time_scale` in `lafr/cfg/base_charpi.yaml`:
+
+```bash
+~/miniconda3/envs/lafr/bin/python -c "import argparse; from lafr.scripts.train import train_base_policy; train_base_policy(argparse.Namespace(task='tracking', log_dir='outputs/tracking_charpi', cfg='lafr/cfg/base_charpi.yaml', seed=42, num_envs=None, num_epochs=None, lr=None, no_rerun=True))"
+```
+
+Run, one terminal each:
+
+```bash
+MicroXRCEAgent udp4 -p 8888
+```
+
+```bash
+GATE_HEIGHT=-5 ~/realflight_ws/src/charpi_vision_description/sitl_charpi_gate.sh 0
+```
+
+```bash
+source /opt/ros/humble/setup.bash && source ~/realflight_ws/install/setup.bash
+ros2 launch offboard_state_machine lafr.launch.py iterations:=10
+```
+
+In the launch terminal: `bbb` record a bag, `ttt` take off to the room centre, `fff` start LAFR
+(after the drone has settled), `lll` fly back to the centre and land, `q` instant position hold.
+After an abort: `ttt`, wait, `fff`. Results go to `outputs/online_learning/<run>` (metrics,
+per-version residuals, `residuals/final`) and the raw flight data to `outputs/sitl_exchange/<stamp>`.
+
 ## ⚙️ Core Library
 
 The core library is the `lafr/` package. For more on each sub-module see its own `README.md` (where present).

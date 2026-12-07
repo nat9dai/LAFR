@@ -1,0 +1,1 @@
+Checkpoint commit was successful to /home/nat-nus/drone/LAFR/outputs/tracking_charpi/v3_1207_2058/policy_params
