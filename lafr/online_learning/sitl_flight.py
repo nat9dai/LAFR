@@ -1,0 +1,184 @@
+"""File contract between the LAFR learner and the ROS flight node (lafr_node).
+
+NumPy only, Python 3.10 compatible: the flight node loads this file by path with the
+system ROS Python, without importing the lafr package (which pulls in JAX).
+
+Frames: world ENU [m], body FLU. Actions: [collective thrust N, wx, wy, wz rad/s].
+"""
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+import numpy as np
+
+
+@dataclass
+class PolicyBundle:
+    version: int
+    weights: List[Tuple[np.ndarray, np.ndarray]]
+    obs_low: np.ndarray
+    obs_high: np.ndarray
+    act_low: np.ndarray
+    act_high: np.ndarray
+    ref_pos: np.ndarray  # (N, 3) reference sampled at dt for this alpha
+    ref_vel: np.ndarray  # (N, 3)
+    alpha: float
+    t_raw: float
+    dt: float
+    num_last_actions: int
+    chunk_steps: int  # learner collect_steps; a chunk holds chunk_steps + 1 records
+    thrust_curve: np.ndarray  # thrust [N] = a eta^2 + b eta + c
+
+
+def _atomic_savez(path: Path, **arrays) -> None:
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "wb") as f:
+        np.savez(f, **arrays)
+    os.replace(tmp, path)
+
+
+def save_bundle(exchange_dir, bundle: PolicyBundle) -> Path:
+    path = Path(exchange_dir) / f"policy_v{bundle.version:03d}.npz"
+    layers = {}
+    for i, (w, b) in enumerate(bundle.weights):
+        layers[f"W{i}"], layers[f"b{i}"] = w, b
+    scalars = {k: np.asarray(getattr(bundle, k)) for k in
+               ("version", "alpha", "t_raw", "dt", "num_last_actions", "chunk_steps")}
+    arrays = {k: np.asarray(getattr(bundle, k)) for k in
+              ("obs_low", "obs_high", "act_low", "act_high", "ref_pos", "ref_vel", "thrust_curve")}
+    _atomic_savez(path, n_layers=np.asarray(len(bundle.weights)), **layers, **scalars, **arrays)
+    return path
+
+
+def load_bundle(path) -> PolicyBundle:
+    with np.load(path) as z:
+        n = int(z["n_layers"])
+        return PolicyBundle(
+            version=int(z["version"]),
+            weights=[(z[f"W{i}"].astype(np.float64), z[f"b{i}"].astype(np.float64)) for i in range(n)],
+            obs_low=z["obs_low"], obs_high=z["obs_high"], act_low=z["act_low"], act_high=z["act_high"],
+            ref_pos=z["ref_pos"], ref_vel=z["ref_vel"], alpha=float(z["alpha"]), t_raw=float(z["t_raw"]),
+            dt=float(z["dt"]), num_last_actions=int(z["num_last_actions"]), chunk_steps=int(z["chunk_steps"]),
+            thrust_curve=z["thrust_curve"],
+        )
+
+
+def latest_bundle_path(exchange_dir) -> Optional[Path]:
+    paths = list(Path(exchange_dir).glob("policy_v*.npz")) if Path(exchange_dir).is_dir() else []
+    return max(paths, key=lambda p: int(p.stem[len("policy_v"):]), default=None)
+
+
+def build_obs(p, R, v, last_actions, ref_pos_k, ref_vel_k) -> np.ndarray:
+    """26-dim obs, same layout as StateTrajTrackingEnv._get_obs."""
+    R = np.asarray(R)
+    return np.concatenate([p, R[:, 0:2].T.reshape(-1), v, np.asarray(last_actions).reshape(-1),
+                           ref_pos_k, ref_vel_k]).astype(np.float64)
+
+
+def normalize_obs(obs, low, high) -> np.ndarray:
+    return 2.0 * (obs - low) / (high - low) - 1.0
+
+
+def mlp_forward(weights, x) -> np.ndarray:
+    for w, b in weights[:-1]:
+        x = np.maximum(x @ w + b, 0.0)
+    w, b = weights[-1]
+    return x @ w + b
+
+
+def ref_index(phase_t: float, alpha: float, t_raw: float, dt: float, n: int) -> int:
+    """Reference row for phase time phase_t [s]; mirrors StateTrajTrackingEnv._get_ref_info."""
+    cycle = t_raw * alpha
+    k = int((phase_t % (cycle + 1e-6)) / dt)
+    return min(max(k, 0), max(min(int(cycle / dt) - 1, n - 1), 0))
+
+
+def remap_phase(phase_t: float, alpha_old: float, alpha_new: float, t_raw: float) -> float:
+    """Keep the raw path phase continuous across an alpha change (as remap_state_reference_phase)."""
+    raw = (phase_t % (t_raw * alpha_old + 1e-6)) / alpha_old
+    return (raw % t_raw) * alpha_new
+
+
+def policy_action(bundle: PolicyBundle, p, R, v, last_actions, phase_t: float) -> np.ndarray:
+    k = ref_index(phase_t, bundle.alpha, bundle.t_raw, bundle.dt, len(bundle.ref_pos))
+    obs = build_obs(p, R, v, last_actions, bundle.ref_pos[k], bundle.ref_vel[k])
+    x = normalize_obs(obs, bundle.obs_low, bundle.obs_high)
+    return np.clip(mlp_forward(bundle.weights, x), bundle.act_low, bundle.act_high)
+
+
+def throttle_to_thrust(eta: float, curve) -> float:
+    a, b, c = curve
+    return float(a * eta * eta + b * eta + c)
+
+
+def thrust_to_throttle(thrust: float, curve, eta_min: float = 0.15, eta_max: float = 0.80) -> float:
+    """PX4 normalized throttle for a collective thrust [N], clipped to [eta_min, eta_max]."""
+    a, b, c = curve
+    disc = b * b - 4.0 * a * (c - thrust)
+    if disc < 0.0:
+        return eta_min
+    eta = (-b + np.sqrt(disc)) / (2.0 * a)
+    return float(min(max(eta, eta_min), eta_max))
+
+
+def abort_reason(p, ref_p, action, box_xy: float = 2.5, z_min: float = 0.3, z_max: float = 2.5,
+                 max_err: float = 1.0) -> Optional[str]:
+    """Why the flight must stop now, or None."""
+    p = np.asarray(p, dtype=np.float64)
+    if not (np.all(np.isfinite(action)) and np.all(np.isfinite(p))):
+        return "non-finite state or action"
+    if abs(p[0]) > box_xy or abs(p[1]) > box_xy:
+        return "left the abort box |x|,|y| <= %.2f m at p=%s" % (box_xy, np.round(p, 2))
+    if not z_min <= p[2] <= z_max:
+        return "altitude %.2f m outside [%.2f, %.2f]" % (p[2], z_min, z_max)
+    err = float(np.linalg.norm(p - np.asarray(ref_p)))
+    if err > max_err:
+        return "tracking error %.2f m > %.2f m" % (err, max_err)
+    return None
+
+
+class FlightRecorder:
+    """Writes chunk_XXXXX.npz every chunk_steps + 1 records (neighbours share the boundary record).
+
+    A policy-version or alpha switch, a disengage (close) or an abort flushes the open records
+    as chunk_XXXXX_partial.npz: still data for the final residual fit, never an iteration rollout.
+    """
+
+    KEYS = ("stamp", "phase_t", "p", "R", "v", "omega", "last_actions", "command", "applied")
+
+    def __init__(self, exchange_dir, chunk_steps: int):
+        self.dir = Path(exchange_dir)
+        self.chunk_steps = int(chunk_steps)
+        self.seq = 0
+        self.buf = []
+        self.tag = None
+
+    def append(self, stamp, phase_t, p, R, v, omega, last_actions, command, applied, version, alpha):
+        tag = (int(version), float(alpha))
+        if self.buf and tag != self.tag:
+            self.close("policy switch")
+        self.tag = tag
+        self.buf.append((stamp, phase_t, p, R, v, omega, last_actions, command, applied))
+        if len(self.buf) == self.chunk_steps + 1:
+            self._write("chunk_%05d.npz" % self.seq)
+            self.buf = self.buf[-1:]
+
+    def close(self, reason: str = "") -> None:
+        if len(self.buf) >= 2:
+            self._write("chunk_%05d_partial.npz" % self.seq)
+        self.buf = []
+
+    def abort(self, reason: str, version: int, alpha: float) -> None:
+        seq = self.seq
+        self.close(reason)
+        info = {"version": int(version), "alpha": float(alpha), "reason": reason}
+        tmp = self.dir / ("abort_%05d.json.tmp" % seq)
+        tmp.write_text(json.dumps(info))
+        os.replace(tmp, self.dir / ("abort_%05d.json" % seq))
+
+    def _write(self, name: str) -> None:
+        cols = {k: np.asarray(c, dtype=np.float64) for k, c in zip(self.KEYS, zip(*self.buf))}
+        _atomic_savez(self.dir / name, version=np.asarray(self.tag[0]), alpha=np.asarray(self.tag[1]), **cols)
+        self.seq += 1
