@@ -106,9 +106,11 @@ class Quadrotor:
 
     @classmethod
     def from_name(cls, name: str, dyn_config=None) -> "Quadrotor":
-        if name != "kolibri":
-            raise ValueError(f'Unknown quadrotor name: {name}, only "kolibri" is supported')
-        filename = os.path.join(os.path.dirname(__file__), "quadrotor_files", "kolibri.yaml")
+        files_dir = os.path.join(os.path.dirname(__file__), "quadrotor_files")
+        filename = os.path.join(files_dir, f"{name}.yaml")
+        if not os.path.isfile(filename):
+            known = sorted(f[:-5] for f in os.listdir(files_dir) if f.endswith(".yaml"))
+            raise ValueError(f"Unknown quadrotor name: {name}, available: {known}")
         return cls.from_yaml(filename, dyn_config)
 
     @classmethod

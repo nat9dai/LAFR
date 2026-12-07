@@ -1,0 +1,26 @@
+name:               "charpi"
+# Thrust/mass pair from dva-quad-jax charpi_physics_gz (GZ_THRUST_COEF, s129); only T/m matters.
+mass:               1.279                    # [kg]
+tbm_fr:             [ 0.10, -0.10, 0.0]      # [m]
+tbm_bl:             [-0.10,  0.10, 0.0]      # [m]
+tbm_br:             [-0.10, -0.10, 0.0]      # [m]
+tbm_fl:             [ 0.10,  0.10, 0.0]      # [m]
+inertia:            [0.0035, 0.0047, 0.0080] # [kgm^2] gz model.sdf
+motor_omega_min:    341.75                   # [rad/s]
+motor_omega_max:    4500.0                   # [rad/s] gz maxRotVelocity
+motor_tau:          0.03                     # [s] gz timeConstantUp
+motor_inertia:      1.0e-6                   # [kgm^2] unused by the low-fidelity model
+omega_max:          [6.0, 6.0, 6.0]          # [rad/s]
+
+thrust_map:         [1.4996e-6, 0.0, 0.0]    # [N/(rad/s)^2, N/(rad/s), N] gz motorConstant
+kappa:              0.0121                   # [Nm/N] gz momentConstant
+thrust_min:         2.35504                  # [N] per motor = T(0.15) / 4
+thrust_max:         10.61865                 # [N] per motor = T(0.80) / 4
+rotors_config:      "cross"
+
+# Collective thrust [N] = a*eta^2 + b*eta + c for PX4 normalized throttle eta in [0.15, 0.80].
+thrust_curve:       [28.14, 24.12, 5.169]
+
+aero_coeff_1:       [0.0, 0.0, 0.0]
+aero_coeff_3:       [0.0, 0.0, 0.0]
+aero_coeff_h:       0.0
