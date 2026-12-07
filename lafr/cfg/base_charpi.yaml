@@ -43,6 +43,7 @@ env:
     dr_force_max: 0.0
 
 policy:
+  init_hover_bias: true
   # Paper-faithful policy observation:
   #   o_k = [x_k, x_ref,k, h_k]  with  x = (p, v, R)
   # Rotation enters as the first 2 columns of R (6 dims; uniquely determines R

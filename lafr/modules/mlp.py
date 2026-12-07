@@ -31,3 +31,11 @@ class MLP(nn.Module):
             bias_init=nn.initializers.zeros,
         )(x)
         return x + self.action_bias
+
+
+def add_output_bias(params, bias):
+    """Shift the last Dense layer's bias by `bias`, e.g. so a fresh policy starts at hover thrust."""
+    layers = dict(params["params"])
+    last = f"Dense_{len(layers) - 1}"
+    layers[last] = {**layers[last], "bias": layers[last]["bias"] + bias}
+    return {**params, "params": layers}

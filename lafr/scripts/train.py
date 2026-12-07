@@ -40,7 +40,7 @@ from lafr.envs.state_traj_tracking_env import (
     RewardWeights,
     StateTrajTrackingEnv,
 )
-from lafr.modules.mlp import MLP
+from lafr.modules.mlp import MLP, add_output_bias
 from lafr.objects import Quadrotor
 
 
@@ -260,6 +260,10 @@ def train_base_policy(args: argparse.Namespace) -> Path:
             feature_list = [obs_dim, *hidden_dims, 4]
             model = MLP(feature_list=feature_list)
             params = model.init(key_init, jnp.zeros(obs_dim))
+            # Thrust far above 0 N (Charpi floor 9.4 N): a zero-init output sits below the clip,
+            # which passes no gradient, so start the policy at hover instead.
+            if policy_cfg.get("init_hover_bias", False):
+                params = add_output_bias(params, raw_env.hovering_action)
             tx = optax.chain(
                 optax.clip_by_global_norm(float(cfg.get("max_grad_norm", 1.0))),
                 optax.adam(schedule),

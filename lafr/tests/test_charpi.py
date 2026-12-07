@@ -63,3 +63,14 @@ def test_charpi_cfg_env():
     assert float(env.hovering_action[0]) == pytest.approx(1.279 * 9.81, abs=1e-3)
     assert cfg["ats_error_threshold"] == 0.35 and cfg["wind"] == [0.0, 0.0, 0.0]
     assert cfg["plant_high_fidelity"] is False
+
+
+def test_hover_bias_init_starts_at_hover():
+    import jax
+    import jax.numpy as jnp
+
+    from lafr.modules.mlp import MLP, add_output_bias
+
+    model = MLP(feature_list=[26, 8, 4])
+    params = add_output_bias(model.init(jax.random.PRNGKey(0), jnp.zeros(26)), jnp.array([12.547, 0, 0, 0]))
+    assert np.allclose(model.apply(params, jnp.zeros(26)), [12.547, 0, 0, 0], atol=1e-5)
