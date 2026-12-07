@@ -150,7 +150,6 @@ Online LAFR on the Charpi drone, flown through PX4 SITL + Gazebo with the ROS 2 
 [realflight_ws](https://github.com/nat9dai/realflight_ws) (`lafr_node` in `rl_infer`, `lafr.launch.py` in
 `offboard_state_machine`). The drone flies a 4 x 2 m figure-8 at 1.2 m along the 135° diagonal of a
 4 x 4 m room; the learner trains the residual + policy between 5 s flight chunks and hot-swaps new versions.
-Details, safety behaviour and the Gazebo/Vicon topic map: [docs/charpi_sitl.md](docs/charpi_sitl.md).
 
 One-time setup (learner env + ROS packages):
 
