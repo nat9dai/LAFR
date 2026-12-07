@@ -63,6 +63,14 @@ def test_charpi_cfg_env():
     assert float(env.hovering_action[0]) == pytest.approx(1.279 * 9.81, abs=1e-3)
     assert cfg["ats_error_threshold"] == 0.35 and cfg["wind"] == [0.0, 0.0, 0.0]
     assert cfg["plant_high_fidelity"] is False
+    from lafr.objects import TrajColumns
+
+    base = yaml.safe_load(open(f"{LAFR_PATH}/cfg/base_charpi.yaml"))
+    assert cfg["env"]["ref_yaw_deg"] == base["env"]["ref_yaw_deg"] == 135.0  # other diagonal (room layout)
+    p = np.asarray(env.ref_traj[: int(8.33 / env.dt), TrajColumns.POS.slice])
+    assert np.abs(p[:, :2]).max() < 1.84 and np.allclose(p[0], [0, 0, 1.2], atol=1e-3)
+    _, _, vt = np.linalg.svd(p[:, :2] - p[:, :2].mean(0))  # long axis of the 4 x 2 m footprint
+    assert abs(np.degrees(np.arctan2(vt[0, 1], vt[0, 0])) % 180.0 - 135.0) < 2.0
 
 
 def test_hover_bias_init_starts_at_hover():

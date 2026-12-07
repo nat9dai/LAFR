@@ -34,7 +34,7 @@ continuous_collection: true
 update_time_scale: true
 
 # Paper hits lap = 2.1 s on figure-8 (T_raw = 8.34 s) → α_floor ≈ 0.252.
-min_time_scale: 0.25
+min_time_scale: 0.4
 # Calibrated so a typical |grad| ≈ 0.8 yields a β-step ≈ 0.32, matching the
 # paper's per-iteration β increment in iter 0→1.
 time_scale_lr: 0.4
@@ -84,9 +84,9 @@ fresh_policy: false
 # --- Learner env: residual-augmented hybrid model used inside RASH-BPTT. ---
 env:
   drone_name: charpi
-  # Diagonal 4 x 2 m figure-8 centred in the 4 x 4 m room, flat at the takeoff height.
+  # Diagonal 4 x 2 m figure-8 (along the 135 deg diagonal for the Vicon room layout), centred, at takeoff height.
   ref_size: [4.0, 2.0]
-  ref_yaw_deg: 45.0
+  ref_yaw_deg: 135.0
   ref_center: [0.0, 0.0, 1.2]
   eval_max_steps: 999999999
   dt: 0.02

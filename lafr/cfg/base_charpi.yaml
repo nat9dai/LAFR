@@ -14,9 +14,9 @@ lr_warmup_epochs: 0
 
 env:
   drone_name: charpi
-  # Diagonal 4 x 2 m figure-8 centred in the 4 x 4 m room, flat at the takeoff height.
+  # Diagonal 4 x 2 m figure-8 (along the 135 deg diagonal for the Vicon room layout), centred, at takeoff height.
   ref_size: [4.0, 2.0]
-  ref_yaw_deg: 45.0
+  ref_yaw_deg: 135.0
   ref_center: [0.0, 0.0, 1.2]
   eval_max_steps: 999999999
   dt: 0.02
