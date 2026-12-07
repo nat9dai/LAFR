@@ -110,3 +110,29 @@ def test_refuses_used_exchange_dir(monkeypatch, tmp_path):
     (tmp_path / "ex" / "policy_v000.npz").write_bytes(b"old run")
     with pytest.raises(SystemExit, match="ex"):
         run_pipeline(monkeypatch, tmp_path)
+
+
+def test_fit_residual_all_chunks(tmp_path):
+    from lafr.online_learning.fit_residual import fit_residual
+
+    cfg = yaml.safe_load(open(CFG))
+    env = make_raw_env(cfg, high_fidelity=False, forward_residual=False, from_start=True, max_steps=10)
+    ex = tmp_path / "ex"
+    ex.mkdir()
+    rec = sf.FlightRecorder(ex, chunk_steps=8)
+    rng = np.random.default_rng(0)
+    for k in range(20):  # 2 complete chunks (8 transitions each) + a 3-record partial after the switch
+        stamp = 0.02 * k + (0.01 if k == 5 else 0.0)  # bad dt around record 5 drops 2 transitions
+        rec.append(stamp=stamp, phase_t=0.02 * k, p=rng.normal(size=3), R=np.eye(3), v=rng.normal(size=3),
+                   omega=np.zeros(3), last_actions=np.full((2, 4), 12.5), command=np.full(4, 12.5),
+                   applied=np.array([12.5, 0, 0, 0]), version=0 if k < 17 else 1, alpha=1.0)
+    rec.close()
+    path, rows = fit_residual(ex, tmp_path / "out", env, epochs=2, num_models=2, batch_size=4, spectral_lambda=1e-4)
+    assert path == tmp_path / "out" / "residuals" / "final" and path.exists()
+    assert rows == 8 + 8 + 2 - 2
+
+
+def test_sitl_pipeline_writes_final_residual(monkeypatch, tmp_path, flyer):
+    flyer()
+    run_dir = run_pipeline(monkeypatch, tmp_path)
+    assert (run_dir / "residuals" / "final").exists()

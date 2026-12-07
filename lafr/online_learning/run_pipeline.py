@@ -60,6 +60,7 @@ from lafr.online_learning.pipeline import (
     update_time_scale_with_ats,
     warmup_pipeline_jit,
 )
+from lafr.online_learning.fit_residual import fit_residual
 from lafr.online_learning.sitl_bridge import (
     load_thrust_curve,
     make_bundle,
@@ -431,6 +432,16 @@ def main() -> None:
             rerun_step_offset += int(rollout["p1"].shape[0])
         render_version_summary(row, collection_s=collection_s, residual_train_s=residual_train_s, ats_time_scale_s=ats_time_scale_s, policy_train_s=policy_train_s)
 
+    if sitl:
+        final_path, final_rows = run_with_status(
+            "Fit final residual on every flown chunk",
+            lambda: fit_residual(exchange_dir, run_dir, real_raw, epochs=pipe_cfg.residual_final_epochs,
+                                 num_models=pipe_cfg.residual_models,
+                                 batch_size=pipe_cfg.residual_batch_size,
+                                 spectral_lambda=pipe_cfg.residual_spectral_lambda),
+            quiet=quiet,
+        )
+        CONSOLE.print(f"[green]Final residual[/green] {final_path} ({final_rows} transitions)")
     plot_metric(rows, "lap_time", "Lap time [s]", run_dir / "lap_time_vs_version.png")
     plot_metric(rows, "tracking_error_norm", "Tracking position error norm [m]", run_dir / "tracking_error_vs_version.png")
     plot_metric(rows, "time_scale", "Reference time scale", run_dir / "time_scale_vs_version.png")
