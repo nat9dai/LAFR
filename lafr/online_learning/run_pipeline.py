@@ -217,8 +217,8 @@ def main() -> None:
             aborted, bad = bundle_version, published[bundle_version][0]
             for v in [v for v, (p, _) in good.items() if p is bad]:
                 del good[v]
-            if not good:
-                raise SystemExit(f"policy v{aborted} aborted and it is the base policy: nothing to roll back to")
+            if not good:  # the base policy aborted (e.g. an engage glitch): offer it again
+                good[0] = published[0]
             restored = max(good)
             params, current_time_scale = good[restored]
             train_state = make_train_state(model, params, pipe_cfg.lr)

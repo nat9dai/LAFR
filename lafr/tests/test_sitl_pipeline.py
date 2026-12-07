@@ -228,3 +228,13 @@ def test_final_fit_runs_full_passes_and_skips_empty_chunks(tmp_path, monkeypatch
     path, rows = fr.fit_residual(ex, tmp_path / "out", env, epochs=5, num_models=2, batch_size=3, spectral_lambda=0.0)
     assert rows == seen["rows"] == 8
     assert seen["steps"] == 5 * 3  # 5 passes over 8 rows in batches of 3
+
+
+def test_base_policy_abort_republishes_base_and_continues(monkeypatch, tmp_path, flyer, base_ckpt):
+    flyer(abort_versions={0})
+    run_dir = run_pipeline(monkeypatch, tmp_path, base=base_ckpt)
+    rollbacks = [json.loads(line) for line in (run_dir / "rollbacks.jsonl").read_text().splitlines()]
+    assert [(r["aborted_version"], r["restored_version"]) for r in rollbacks] == [(0, 0)]
+    v0, v1 = (sf.load_bundle(tmp_path / "ex" / f"policy_v00{i}.npz") for i in (0, 1))
+    assert all(np.allclose(a[0], b[0]) for a, b in zip(v0.weights, v1.weights))
+    assert (run_dir / "residuals" / "final").exists()
