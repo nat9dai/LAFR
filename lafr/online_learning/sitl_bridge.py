@@ -13,7 +13,9 @@ import yaml
 
 from lafr import LAFR_PATH
 from lafr.envs.state_traj_tracking_env import EnvState, StateTrajTrackingEnv
+from lafr.envs.acc_tracking_env import AccTrackingEnv
 from lafr.objects import TrajColumns
+from lafr.objects.point_mass import PointMassState
 from lafr.online_learning.env_setup import make_ref_args
 from lafr.online_learning.sitl_flight import PolicyBundle
 from lafr.online_learning.tui import CONSOLE
@@ -44,6 +46,7 @@ def make_bundle(version: int, params: Any, raw_env: StateTrajTrackingEnv, alpha:
     weights = [(np.asarray(layers[f"Dense_{i}"]["kernel"]), np.asarray(layers[f"Dense_{i}"]["bias"]))
                for i in range(len(layers))]
     ref = np.asarray(make_ref_args(raw_env, alpha)[0])
+    acc = isinstance(raw_env, AccTrackingEnv)
     return PolicyBundle(
         version=int(version), weights=weights,
         obs_low=np.asarray(raw_env.observation_space.low), obs_high=np.asarray(raw_env.observation_space.high),
@@ -53,6 +56,8 @@ def make_bundle(version: int, params: Any, raw_env: StateTrajTrackingEnv, alpha:
         num_last_actions=int(raw_env.num_last_actions), chunk_steps=int(chunk_steps),
         thrust_curve=np.asarray(thrust_curve, dtype=np.float64),
         hover_action=np.asarray(raw_env.hovering_action),
+        acc_lag=np.asarray(raw_env.k_a, dtype=np.float64) if acc else None,
+        yaw_point=None if not acc or raw_env.yaw_point is None else np.asarray(raw_env.yaw_point, np.float64),
     )
 
 
@@ -70,19 +75,26 @@ def chunk_to_rollout(chunk: dict, raw_env: StateTrajTrackingEnv) -> dict[str, An
     H = p.shape[0] - 1
     env1 = lambda x: np.asarray(x)[:, None]
 
-    # Raw uint32 dr_key like env.reset: ATS takes jvp through the state, and typed keys break it.
-    quad = jax.vmap(lambda p_, R_, v_, w_: raw_env.quadrotor.create_state(
-        p=p_, R=R_, v=v_, omega=w_, dr_key=jax.random.PRNGKey(0)))(p[:H], R[:H], v[:H], omega[:H])
+    if isinstance(raw_env, AccTrackingEnv):
+        psi, a = np.arctan2(R[:, 1, 0], R[:, 0, 0]), f32(chunk["a"])
+        quad = PointMassState(p=jnp.asarray(p[:H]), v=jnp.asarray(v[:H]), a=jnp.asarray(a[:H]),
+                              psi=jnp.asarray(psi[:H]))
+        level = {"a0": env1(a[:H]), "a1": env1(a[1:]), "psi0": env1(psi[:H]), "psi1": env1(psi[1:])}
+    else:
+        # Raw uint32 dr_key like env.reset: ATS takes jvp through the state, and typed keys break it.
+        quad = jax.vmap(lambda p_, R_, v_, w_: raw_env.quadrotor.create_state(
+            p=p_, R=R_, v=v_, omega=w_, dr_key=jax.random.PRNGKey(0)))(p[:H], R[:H], v[:H], omega[:H])
+        level = {"R0": env1(R[:H]), "R1": env1(R[1:]), "omega1": env1(omega[1:])}
     state_pre = EnvState(
         time=jnp.asarray(phase[:H]), step_idx=jnp.zeros(H, jnp.int32), quadrotor_state=quad,
         last_actions=jnp.asarray(last[:H]), init_ref_traj_idx=jnp.zeros(H, jnp.int32),
         dr_force=jnp.zeros((H, 3), jnp.float32),
     )
     return {
-        "p0": env1(p[:H]), "R0": env1(R[:H]), "v0": env1(v[:H]), "time0": env1(phase[:H]),
+        **level, "p0": env1(p[:H]), "v0": env1(v[:H]), "time0": env1(phase[:H]),
         "init_ref_idx0": np.zeros((H, 1), np.int32), "last_actions0": env1(last[:H]),
         "time1": env1(phase[1:]), "applied_action": env1(f32(chunk["applied"])[:H]),
-        "p1": env1(p[1:]), "R1": env1(R[1:]), "v1": env1(v[1:]), "omega1": env1(omega[1:]),
+        "p1": env1(p[1:]), "v1": env1(v[1:]),
         "command_action": env1(f32(chunk["command"])[:H]), "reward": np.zeros((H, 1), np.float32),
         "state_pre_seq": jax.tree_util.tree_map(lambda x: x[:, None], state_pre),
         "init_ref_idx": np.zeros(1, np.int32),

@@ -14,15 +14,16 @@ from lafr.online_learning import sitl_flight as sf
 from lafr.online_learning.env_setup import make_raw_env
 
 CFG = f"{LAFR_PATH}/cfg/online_charpi.yaml"
+ACC_CFG = f"{LAFR_PATH}/cfg/online_charpi_acc.yaml"
 
 
 class FakeFlyer(threading.Thread):
     """Flies the newest bundle in the nominal model and records chunks like lafr_node does."""
 
-    def __init__(self, ex, abort_versions=(), abort_when=None):
+    def __init__(self, ex, abort_versions=(), abort_when=None, cfg=CFG):
         super().__init__(daemon=True)
         self.abort_when = dict(abort_when or {})  # version -> callable; abort once it returns True
-        cfg = yaml.safe_load(open(CFG))
+        cfg = yaml.safe_load(open(cfg))
         self.env = make_raw_env(cfg, high_fidelity=False, forward_residual=False, from_start=True, max_steps=10)
         self.ex, self.abort_versions, self.stop = ex, set(abort_versions), threading.Event()
 
@@ -55,11 +56,15 @@ class FakeFlyer(threading.Thread):
                 continue
             qs = state.quadrotor_state
             last = np.asarray(state.last_actions)
-            a = sf.policy_action(b, np.asarray(qs.p), np.asarray(qs.R), np.asarray(qs.v), last, phase)
+            acc = hasattr(qs, "psi")  # acc level: heading-only attitude, record the lagged acceleration
+            c, s = (np.cos(qs.psi), np.sin(qs.psi)) if acc else (1.0, 0.0)
+            R = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]]) if acc else np.asarray(qs.R)
+            a = sf.policy_action(b, np.asarray(qs.p), R, np.asarray(qs.v), last, phase)
             state = step(state, a)
-            rec.append(stamp=0.02 * k, phase_t=phase, p=np.asarray(qs.p), R=np.asarray(qs.R), v=np.asarray(qs.v),
-                       omega=np.asarray(qs.omega), last_actions=last, command=a,
-                       applied=np.asarray(state.last_actions)[0], version=b.version, alpha=b.alpha)
+            rec.append(stamp=0.02 * k, phase_t=phase, p=np.asarray(qs.p), R=R, v=np.asarray(qs.v),
+                       omega=np.zeros(3) if acc else np.asarray(qs.omega), last_actions=last, command=a,
+                       applied=np.asarray(state.last_actions)[0], version=b.version, alpha=b.alpha,
+                       **({"a": np.asarray(qs.a)} if acc else {}))
             per_version[b.version] = per_version.get(b.version, 0) + 1
             phase, k = phase + 0.02, k + 1
 
@@ -76,11 +81,23 @@ def base_ckpt(tmp_path_factory):
     return str(run / "policy_params")
 
 
-def run_pipeline(monkeypatch, tmp_path, *extra, base=None):
+@pytest.fixture(scope="session")
+def acc_base_ckpt(tmp_path_factory):
+    import argparse
+
+    from lafr.scripts.train import train_base_policy
+
+    run = train_base_policy(argparse.Namespace(
+        task="tracking", log_dir=str(tmp_path_factory.mktemp("acc_base")), cfg=f"{LAFR_PATH}/cfg/base_charpi_acc.yaml",
+        seed=0, num_envs=8, num_epochs=2, lr=None, no_rerun=True, yaw_target="centre"))
+    return str(run / "policy_params")
+
+
+def run_pipeline(monkeypatch, tmp_path, *extra, base=None, cfg=CFG):
     from lafr.online_learning import run_pipeline as rp
 
     policy = ["--base-policy-dir", base, "--skip-base-training"] if base else []
-    argv = ["run_pipeline", "--cfg", CFG, "--plant", "sitl", "--exchange-dir", str(tmp_path / "ex"),
+    argv = ["run_pipeline", "--cfg", cfg, "--plant", "sitl", "--exchange-dir", str(tmp_path / "ex"),
             "--output-dir", str(tmp_path / "out"), "--no-record-rerun", *policy, "--no-jit-warmup",
             "--iterations", "1", "--collect-steps", "32", "--policy-envs", "2", "--policy-epochs", "1",
             "--residual-epochs", "1", "--residual-batch-size", "16", "--residual-models", "2",
@@ -237,4 +254,15 @@ def test_base_policy_abort_republishes_base_and_continues(monkeypatch, tmp_path,
     assert [(r["aborted_version"], r["restored_version"]) for r in rollbacks] == [(0, 0)]
     v0, v1 = (sf.load_bundle(tmp_path / "ex" / f"policy_v00{i}.npz") for i in (0, 1))
     assert all(np.allclose(a[0], b[0]) for a, b in zip(v0.weights, v1.weights))
+    assert (run_dir / "residuals" / "final").exists()
+
+
+def test_acc_sitl_pipeline_smoke(monkeypatch, tmp_path, flyer, acc_base_ckpt):
+    flyer(cfg=ACC_CFG)
+    run_dir = run_pipeline(monkeypatch, tmp_path, "--yaw-target", "centre", base=acc_base_ckpt, cfg=ACC_CFG)
+    ex = tmp_path / "ex"
+    b = sf.load_bundle(ex / "policy_v001.npz")
+    assert b.act_low.shape == (5,) and b.acc_lag is not None and np.allclose(b.yaw_point, [0, 0])
+    assert np.load(run_dir / "dataset_v000.npy").shape == (32, 19)
+    assert "yaw_err_mean_deg" in (run_dir / "metrics.csv").read_text().splitlines()[0]
     assert (run_dir / "residuals" / "final").exists()

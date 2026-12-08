@@ -191,6 +191,8 @@ def parse_args() -> argparse.Namespace:
                         help="--plant sitl: empty dir shared with lafr_node (bundles out, chunks in)")
     parser.add_argument("--residual-final-epochs", type=int, default=50,
                         help="--plant sitl: passes over all flown chunks in the final residual fit")
+    parser.add_argument("--yaw-target", choices=("fixed", "centre", "corner"), default=None,
+                        help="acc level: override env.yaw_target of the cfg")
     parser.add_argument("--smoke", action="store_true",
                         help="override sizes for a quick import/JIT sanity run")
     cfg_probe, _ = parser.parse_known_args()

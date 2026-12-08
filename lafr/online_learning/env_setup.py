@@ -23,6 +23,7 @@ from lafr.envs.state_traj_tracking_env import (
     RewardWeights,
     StateTrajTrackingEnv,
 )
+from lafr.envs.acc_tracking_env import env_class
 from lafr.envs.wrappers import LogWrapper, MinMaxObservationWrapper, VecEnv
 from lafr.modules import MLP
 from lafr.objects import Quadrotor, TrajColumns
@@ -57,7 +58,8 @@ def make_raw_env(
     }
     quad = Quadrotor.from_name(env_cfg.get("drone_name", "kolibri"), dyn_cfg)
     steps = int(max_steps if max_steps is not None else env_cfg.get("max_epochs", 75))
-    return StateTrajTrackingEnv(
+    cls, extra = env_class(env_cfg, dyn_cfg)
+    return cls(**extra,
         max_steps_in_episode=steps,
         dt=float(env_cfg.get("dt", 0.02)),
         delay=float(env_cfg.get("delay", 0.02)),
@@ -95,6 +97,7 @@ def run_base_training(args: argparse.Namespace) -> str:
         num_epochs=2 if args.smoke else None,
         lr=None,
         no_rerun=True,
+        yaw_target=args.yaw_target,
     )
     CONSOLE.print(f"[bold cyan]Base-policy training[/bold cyan] using cfg={args.base_cfg}")
     run_dir = train_base_policy(base_args)

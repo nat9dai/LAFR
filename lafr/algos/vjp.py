@@ -72,16 +72,10 @@ def make_ats_step(
     min_beta = 1.0 / float(cfg.max_time_scale)
     max_beta = 1.0 / float(cfg.min_time_scale)
 
-    def _err_metric(qs, ref_pos, ref_vel, ref_quat_wxyz):
-        from jax.scipy.spatial.transform import Rotation as _Rot
-
-        pos_err = jnp.sum((qs.p - ref_pos) ** 2, axis=-1)
-        vel_err = jnp.sum((qs.v - ref_vel) ** 2, axis=-1)
-        q_ref_xyzw = jnp.concatenate([ref_quat_wxyz[1:], ref_quat_wxyz[:1]])
-        R_ref = _Rot.from_quat(q_ref_xyzw).as_matrix()
-        R_diff = qs.R.T @ R_ref
-        rotvec = _Rot.from_matrix(R_diff).as_rotvec()
-        rot_err = jnp.sum(rotvec ** 2, axis=-1)
+    def _err_metric(qs, ref_info):
+        pos_err = jnp.sum((qs.p - ref_info.pos) ** 2, axis=-1)
+        vel_err = jnp.sum((qs.v - ref_info.vel) ** 2, axis=-1)
+        rot_err = raw_env.rot_err(qs, ref_info)
         return jnp.sqrt(
             pos_err
             + cfg.vel_weight * vel_err
@@ -121,12 +115,7 @@ def make_ats_step(
                 ref_poly_local, _ = ref_poly_base.with_time_scale(alpha).precompute(dt)
                 ref_args_local = (ref_poly_local.ref_traj, alpha)
                 _, ref_info_next = raw_env._get_obs(x, t_next, ref_args_local)
-                return _err_metric(
-                    x.quadrotor_state,
-                    ref_info_next.pos,
-                    ref_info_next.vel,
-                    ref_info_next.quat_wxyz,
-                )
+                return _err_metric(x.quadrotor_state, ref_info_next)
 
             # Initial sensitivity S_0 = 0 (zeros pytree of state shape).
             # JVP demands float0 tangents for integer/bool primals; constructing

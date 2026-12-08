@@ -16,6 +16,7 @@ import numpy as np
 from lafr import LAFR_PATH
 from lafr.envs.state_traj_tracking_env import StateTrajTrackingEnv
 from lafr.objects import TrajColumns
+from lafr.online_learning.sitl_flight import heading_command
 from lafr.online_learning._paths import PROJECT_ROOT
 from lafr.online_learning.tui import CONSOLE
 
@@ -46,8 +47,10 @@ def setup_rerun_recording(run_dir: Path, rerun_path: str | None):
     return rr, rerun_path
 
 
-def send_rerun_blueprint(rr, world_box_low, world_box_high) -> None:
+def send_rerun_blueprint(rr, world_box_low, world_box_high, acc: bool = False) -> None:
     """Send the Rerun blueprint with an explicit fixed eye for the 3D view.
+
+    acc: the omega/thrust panels show the acc command vs the lagged acceleration and the heading turn.
 
     Pinning the eye prevents the camera from auto-fitting (and visibly
     shaking) every frame as animated entities like the wind arrows move,
@@ -93,16 +96,16 @@ def send_rerun_blueprint(rr, world_box_low, world_box_high) -> None:
         # 5, 10, ...). Pinned to ±7 rad/s = 1 rad/s headroom above the body-rate
         # limit of ±6 rad/s; this typically picks step 2 ticks. zoom_lock=False
         # leaves pan/zoom enabled for inspecting any rare excursions.
-        omega_axis_y = rrb.ScalarAxis(range=(-7.0, 7.0), zoom_lock=False)
+        omega_axis_y = rrb.ScalarAxis(range=(-16.0, 16.0) if acc else (-7.0, 7.0), zoom_lock=False)
         timeseries_panel = rrb.Vertical(
             rrb.TimeSeriesView(origin="/timeseries/speed", name="Speed [m/s]"),
             rrb.TimeSeriesView(
                 origin="/timeseries/omega",
-                name="Body rate [rad/s]",
+                name="Acc cmd / lagged [m/s^2]" if acc else "Body rate [rad/s]",
                 plot_legend=omega_legend,
                 axis_y=omega_axis_y,
             ),
-            rrb.TimeSeriesView(origin="/timeseries/thrust", name="Thrust cmd"),
+            rrb.TimeSeriesView(origin="/timeseries/thrust", name="Heading turn cmd [rad]" if acc else "Thrust cmd"),
             rrb.TimeSeriesView(origin="/timeseries/tracking_error", name="Tracking error [m]"),
             rrb.TimeSeriesView(origin="/timeseries/time_scale", name="Time scale α"),
             name="Time series",
@@ -312,10 +315,18 @@ def log_rollout_to_rerun(
     wind: tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> np.ndarray:
     positions = rollout["p1"][:, 0, :]
-    rotations = rollout["R1"][:, 0, :, :]
     velocities = rollout["v1"][:, 0, :]
     command_actions = rollout["command_action"][:, 0, :]
-    feedback_omega = rollout["omega1"][:, 0, :]
+    if "psi1" in rollout:  # acc level: heading-only triad, acc cmd vs lagged acc, heading turn
+        psi = rollout["psi1"][:, 0]
+        c, s, o, z = np.cos(psi), np.sin(psi), np.ones_like(psi), np.zeros_like(psi)
+        rotations = np.stack([np.stack([c, -s, z], -1), np.stack([s, c, z], -1), np.stack([z, z, o], -1)], 1)
+        omega_cmd_xyz, omega_feedback_xyz = command_actions[:, :3], rollout["a1"][:, 0, :]
+        thrust_cmd = heading_command(0.0, command_actions[:, 3:5].T)
+    else:
+        rotations = rollout["R1"][:, 0, :, :]
+        omega_cmd_xyz, omega_feedback_xyz = command_actions[:, 1:4], rollout["omega1"][:, 0, :]
+        thrust_cmd = command_actions[:, 0]
     ref_traj = np.asarray(rollout.get("ref_traj", raw_env.ref_traj))
     init_idx = rollout["init_ref_idx"].astype(np.int64)[0]
     time_scale = float(np.asarray(rollout.get("time_scale", raw_env.init_time_scale)))
@@ -426,9 +437,6 @@ def log_rollout_to_rerun(
         )
 
     speed = np.linalg.norm(velocities, axis=-1)
-    omega_cmd_xyz = command_actions[:, 1:4]      # [T, 3]
-    omega_feedback_xyz = feedback_omega          # [T, 3]
-    thrust_cmd = command_actions[:, 0]
     if "time1" in rollout:
         time_abs = rollout["time1"][:, 0] + init_idx * dt
         cycle_duration = float(raw_env.T_raw) * time_scale

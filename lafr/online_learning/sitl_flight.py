@@ -3,7 +3,8 @@
 NumPy only, Python 3.10 compatible: the flight node loads this file by path with the
 system ROS Python, without importing the lafr package (which pulls in JAX).
 
-Frames: world ENU [m], body FLU. Actions: [collective thrust N, wx, wy, wz rad/s].
+Frames: world ENU [m], body FLU. Actions: [collective thrust N, wx, wy, wz rad/s] (CTBR), or
+[ax, ay, az m/s^2 (gravity excluded), two heading outputs] at the acc level (bundle.acc_lag set).
 """
 import json
 import os
@@ -31,6 +32,8 @@ class PolicyBundle:
     chunk_steps: int  # learner collect_steps; a chunk holds chunk_steps + 1 records
     thrust_curve: np.ndarray  # thrust [N] = a eta^2 + b eta + c
     hover_action: np.ndarray  # (4,) action that fills the history on engage, as env.reset
+    acc_lag: Optional[np.ndarray] = None  # (3,) acc lag rates [1/s]; set = acc-level bundle
+    yaw_point: Optional[np.ndarray] = None  # (2,) ENU xy the nose points at (yaw_target centre/corner); None = +x
 
 
 def _atomic_savez(path: Path, **arrays) -> None:
@@ -50,6 +53,8 @@ def save_bundle(exchange_dir, bundle: PolicyBundle) -> Path:
     arrays = {k: np.asarray(getattr(bundle, k)) for k in
               ("obs_low", "obs_high", "act_low", "act_high", "ref_pos", "ref_vel", "thrust_curve",
                "hover_action")}
+    arrays.update({k: np.asarray(getattr(bundle, k)) for k in ("acc_lag", "yaw_point")
+                   if getattr(bundle, k) is not None})
     _atomic_savez(path, n_layers=np.asarray(len(bundle.weights)), **layers, **scalars, **arrays)
     return path
 
@@ -64,6 +69,8 @@ def load_bundle(path) -> PolicyBundle:
             ref_pos=z["ref_pos"], ref_vel=z["ref_vel"], alpha=float(z["alpha"]), t_raw=float(z["t_raw"]),
             dt=float(z["dt"]), num_last_actions=int(z["num_last_actions"]), chunk_steps=int(z["chunk_steps"]),
             thrust_curve=z["thrust_curve"], hover_action=z["hover_action"],
+            acc_lag=z["acc_lag"] if "acc_lag" in z.files else None,
+            yaw_point=z["yaw_point"] if "yaw_point" in z.files else None,
         )
 
 
@@ -72,11 +79,65 @@ def latest_bundle_path(exchange_dir) -> Optional[Path]:
     return max(paths, key=lambda p: int(p.stem[len("policy_v"):]), default=None)
 
 
-def build_obs(p, R, v, last_actions, ref_pos_k, ref_vel_k) -> np.ndarray:
-    """26-dim obs, same layout as StateTrajTrackingEnv._get_obs."""
-    R = np.asarray(R)
-    return np.concatenate([p, R[:, 0:2].T.reshape(-1), v, np.asarray(last_actions).reshape(-1),
+def build_obs(p, R, v, last_actions, ref_pos_k, ref_vel_k, heading_obs=None) -> np.ndarray:
+    """Obs, same layout as StateTrajTrackingEnv._get_obs (26-dim); heading_obs (4,) replaces the
+    rotation columns at the acc level (AccTrackingEnv)."""
+    rot = np.asarray(R)[:, 0:2].T.reshape(-1) if heading_obs is None else heading_obs
+    return np.concatenate([p, rot, v, np.asarray(last_actions).reshape(-1),
                            ref_pos_k, ref_vel_k]).astype(np.float64)
+
+
+YAW_GATE_M = 0.5  # inside this horizontal distance to the look-at point, its yaw target fades out
+
+
+def heading(R) -> float:
+    """ENU yaw [rad] of the body x axis; R: (3, 3) body FLU -> world ENU."""
+    return float(np.arctan2(R[1, 0], R[0, 0]))
+
+
+def wrap(x, xp=np):
+    return xp.arctan2(xp.sin(x), xp.cos(x))
+
+
+def yaw_target_dir(p, point, xp=np):
+    """Unit level direction (2,) the nose should point along and the yaw-cost gate in [0, 1].
+
+    point None: ENU +x, gate 1. Else toward point (2,), gate clip(d / 0.5 m, 0, 1) at horizontal
+    distance d; at d = 0 the direction is +x and the gate 0.
+    """
+    if point is None:
+        return xp.array([1.0, 0.0]), 1.0
+    d = xp.asarray(point) - p[:2]
+    th = xp.arctan2(d[1], d[0])  # not d / |d|: that gave NaN in fused GPU code
+    return xp.stack([xp.cos(th), xp.sin(th)]), xp.clip(xp.sqrt(d[0] * d[0] + d[1] * d[1]) / YAW_GATE_M, 0.0, 1.0)
+
+
+def heading_command(psi, head, xp=np):
+    """Yaw setpoint [rad] from the two heading outputs, turned relative to the current heading psi
+    (as diff_nav's learned_heading), so a zero head holds the heading.
+
+    The outputs are squashed so the turn stays below 79 deg: raw, atan2(h1, 1 + h0) flips sign for tiny
+    output changes once 1 + h0 <= 0, and online BPTT walked into that region and spun the nose.
+    """
+    return wrap(psi + xp.arctan2(xp.tanh(head[1]), 1.0 + 0.8 * xp.tanh(head[0])), xp)
+
+
+def heading_obs(p, R, yaw_point) -> np.ndarray:
+    """(4,) [cos, sin] of the heading and of the yaw target, as AccTrackingEnv._rot_obs."""
+    psi = heading(R)
+    t, _ = yaw_target_dir(np.asarray(p, dtype=np.float64), yaw_point)
+    return np.array([np.cos(psi), np.sin(psi), t[0], t[1]])
+
+
+def bundle_obs(b: "PolicyBundle", p, R, v, last_actions, k: int, vel_scale: float = 1.0) -> np.ndarray:
+    """Policy obs at reference row k (reference velocity scaled by the soft-start clock rate)."""
+    h = None if b.acc_lag is None else heading_obs(p, R, b.yaw_point)
+    return build_obs(p, R, v, last_actions, b.ref_pos[k], vel_scale * b.ref_vel[k], h)
+
+
+def lag_step(a, u, rate, dt: float) -> np.ndarray:
+    """Exact first-order lag of a toward command u over dt [s] at rate [1/s]."""
+    return u + (np.asarray(a) - u) * np.exp(-np.asarray(rate) * dt)
 
 
 def normalize_obs(obs, low, high) -> np.ndarray:
@@ -116,7 +177,7 @@ def flight_data_present(exchange_dir) -> bool:
 
 def policy_action(bundle: PolicyBundle, p, R, v, last_actions, phase_t: float) -> np.ndarray:
     k = ref_index(phase_t, bundle.alpha, bundle.t_raw, bundle.dt, len(bundle.ref_pos))
-    obs = build_obs(p, R, v, last_actions, bundle.ref_pos[k], bundle.ref_vel[k])
+    obs = bundle_obs(bundle, p, R, v, last_actions, k)
     x = normalize_obs(obs, bundle.obs_low, bundle.obs_high)
     return clip_action(bundle, mlp_forward(bundle.weights, x))
 
@@ -196,6 +257,7 @@ class FlightRecorder:
 
     A policy-version or alpha switch, a disengage (close) or an abort flushes the open records
     as chunk_XXXXX_partial.npz: still data for the final residual fit, never an iteration rollout.
+    The acc level also records `a`, the node's estimate of the lagged acceleration.
     """
 
     KEYS = ("stamp", "phase_t", "p", "R", "v", "omega", "last_actions", "command", "applied")
@@ -207,12 +269,13 @@ class FlightRecorder:
         self.buf = []
         self.tag = None
 
-    def append(self, stamp, phase_t, p, R, v, omega, last_actions, command, applied, version, alpha):
+    def append(self, stamp, phase_t, p, R, v, omega, last_actions, command, applied, version, alpha, a=None):
         tag = (int(version), float(alpha))
         if self.buf and tag != self.tag:
             self.close("policy switch")
         self.tag = tag
-        self.buf.append((stamp, phase_t, p, R, v, omega, last_actions, command, applied))
+        self.buf.append((stamp, phase_t, p, R, v, omega, last_actions, command, applied)
+                        + (() if a is None else (a,)))
         if len(self.buf) == self.chunk_steps + 1:
             self._write("chunk_%05d.npz" % self.seq)
             self.buf = self.buf[-1:]
@@ -231,6 +294,6 @@ class FlightRecorder:
         os.replace(tmp, self.dir / ("abort_%05d.json" % seq))
 
     def _write(self, name: str) -> None:
-        cols = {k: np.asarray(c, dtype=np.float64) for k, c in zip(self.KEYS, zip(*self.buf))}
+        cols = {k: np.asarray(c, dtype=np.float64) for k, c in zip(self.KEYS + ("a",), zip(*self.buf))}
         _atomic_savez(self.dir / name, version=np.asarray(self.tag[0]), alpha=np.asarray(self.tag[1]), **cols)
         self.seq += 1

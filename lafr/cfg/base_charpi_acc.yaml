@@ -1,0 +1,63 @@
+# Charpi base policy at the PX4 acceleration-setpoint level (AccTrackingEnv: point mass, action
+# [a_cmd ENU m/s^2, two heading outputs]). Same figure-8 as base_charpi.yaml.
+
+seed: 42
+num_envs: 2048
+num_epochs: 500
+learning_rate: 0.005
+hidden_dims: [256, 256]
+max_grad_norm: 1.0
+lr_warmup_epochs: 0
+
+env:
+  drone_name: charpi
+  level: acc
+  # fixed: nose along ENU +x; centre: toward the room centre; corner: toward yaw_corner (--yaw-target).
+  yaw_target: fixed
+  yaw_corner: [2.0, 2.0]  # yaw_target corner: ENU xy of the 4 x 4 m room corner off the figure-8's axis
+  # First-order lag rates [1/s], SITL step tests of PX4 offboard acceleration mode (2026-12-08).
+  acc_lag_rate: [6.0, 6.0, 17.5]
+  yaw_lag_rate: 2.5
+  # |a_xy| 15 m/s^2 = 57 deg tilt: SITL runs with MPC_TILTMAX_AIR 60.
+  acc_max: [15.0, 15.0, 6.0]
+  ref_size: [4.0, 2.0]
+  ref_yaw_deg: 135.0
+  ref_center: [0.0, 0.0, 1.2]
+  eval_max_steps: 999999999
+  dt: 0.02
+  delay: 0.0  # the heading outputs turn relative to the heading at command time
+  init_time_scale: 1.0
+  min_time_scale: 0.25
+  forward_sim_time: 1.5  # [s]
+
+  high_fidelity_forward: false
+  forward_residual: false
+  backprop_residual: false
+
+  domain_randomrization:
+    position_std: 0.3
+    velocity_std: 0.5
+    velocity_scale_std: 2.0
+    yaw_scale: 0.5  # heading noise, uniform +-90 deg around the yaw target
+    dr_force_max: 0.0
+
+policy:
+  init_hover_bias: true
+  # pos(3) | heading, yaw target (cos, sin: 4) | vel(3) | last_actions(5) | ref_pos(3) | ref_vel(3) = 21
+  obs_config:
+    include_pos: true
+    include_rot_cols: true
+    include_vel: true
+    include_last_actions: true
+    include_ref_pos: true
+    include_ref_vel: true
+
+  reward_config:
+    tracking:
+      w_pos: 5.0
+      w_vel: 0.1
+      w_omega: 0.0
+      w_acc: 0.01
+      w_rot: 1.0  # yaw cost
+      w_action_hover: 0.05
+      w_action_smooth: 0.4

@@ -37,12 +37,13 @@ def fit_residual(exchange_dir, out_dir, raw_env: StateTrajTrackingEnv, *, epochs
             continue
         datasets.append(make_residual_dataset(ro, mass=float(raw_env.quadrotor._mass), dt=float(raw_env.dt),
                                               mask=ro["dt_mask"]))
-    dataset = np.concatenate(datasets) if datasets else np.zeros((0, 31), np.float32)
-    if len(dataset) == 0:
+    if not datasets:
         raise SystemExit(f"no valid transitions in {exchange_dir}")
+    dataset = np.concatenate(datasets)
     steps = epochs * math.ceil(len(dataset) / batch_size)
     params, _ = train_residual_model(dataset, num_models=num_models, epochs=steps, batch_size=batch_size,
-                                     dt=float(raw_env.dt), spectral_lambda=spectral_lambda)
+                                     dt=float(raw_env.dt), spectral_lambda=spectral_lambda,
+                                     **raw_env.residual_kwargs)
     ckpt = Path(out_dir) / "residuals" / "final"
     ckpt.parent.mkdir(parents=True, exist_ok=True)
     ocp.PyTreeCheckpointer().save(os.path.abspath(ckpt), device_tree_to_host(params), force=True)

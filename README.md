@@ -187,6 +187,37 @@ In the launch terminal: `bbb` record a bag, `ttt` take off to the room centre, `
 After an abort: `ttt`, wait, `fff`. Results go to `outputs/online_learning/<run>` (metrics,
 per-version residuals, `residuals/final`) and the raw flight data to `outputs/sitl_exchange/<stamp>`.
 
+### Acceleration + yaw level (branch `charpi_acc`)
+
+The same loop one level up: the policy outputs a world acceleration (ENU, gravity excluded) and two
+heading outputs that turn the nose relative to its current heading; `lafr_acc_node` flies them as a PX4
+`TrajectorySetpoint` in offboard acceleration mode, and PX4 runs the inner loops. The learner's model is a
+point mass (`lafr/objects/point_mass.py`, `lafr/envs/acc_tracking_env.py`): the acceleration and the heading
+each follow their command with a first-order lag (6 / 6 / 17.5 1/s for x / y / z, 2.5 1/s for yaw, from
+SITL step tests), and the residual adds an acceleration and a yaw rate (`lafr/modules/acc_residual_module.py`).
+`env.yaw_target` picks the variant: `fixed` (nose along ENU +x), `centre` (nose toward the room centre;
+the yaw cost fades out within 0.5 m of it) or `corner` (nose toward `env.yaw_corner`, ENU (2, 2): the room
+corner off the figure-8's axis, never closer than 2.2 m, so the nose turns at most ~1.8 rad/s). Base
+policies: `checkpoints/charpi_acc_{fixed,centre,corner}`. Retrain one (~25 s on a GPU):
+
+```bash
+~/miniconda3/envs/lafr/bin/python -m lafr.scripts.train --cfg lafr/cfg/base_charpi_acc.yaml --log_dir outputs/base_acc_fixed --yaw-target fixed --no-rerun
+```
+
+Run as above, with the tilt limit raised for these runs (fast laps need ~57 deg; PX4 keeps the value in its
+parameter file, so pass `PX4_PARAM_MPC_TILTMAX_AIR=45` to go back to the default):
+
+```bash
+PX4_PARAM_MPC_TILTMAX_AIR=60 GATE_HEIGHT=-5 ~/realflight_ws/src/charpi_vision_description/sitl_charpi_gate.sh 0
+```
+
+```bash
+source /opt/ros/humble/setup.bash && source ~/realflight_ws/install/setup.bash
+ros2 launch offboard_state_machine lafr_acc.launch.py yaw:=fixed iterations:=10
+```
+
+Same keys (`fff` engages source `lafr_acc`); `yaw:=centre` or `yaw:=corner` flies another variant.
+
 ## ⚙️ Core Library
 
 The core library is the `lafr/` package. For more on each sub-module see its own `README.md` (where present).

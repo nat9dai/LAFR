@@ -36,8 +36,9 @@ _DATASET_DIM = _INPUT_DIM + 3 + 9               # zeta | v_meas | R_meas
 
 
 class ResidualMLP(nn.Module):
-    """Two-head MLP returning (a_res, omega_res) for the hybrid ODE."""
+    """Two-head MLP returning (a_res, omega_res) for the hybrid ODE; w_dim = 1 at the acc level (yaw rate)."""
 
+    w_dim: int = 3
     hidden_dim: int = 32
     num_hidden_layers: int = 1
     head_hidden_dim: int = 16
@@ -61,16 +62,13 @@ class ResidualMLP(nn.Module):
         for j in range(self.num_head_layers):
             w_h = nn.Dense(self.head_hidden_dim, name=f"w_head_dense_{j}")(w_h)
             w_h = self.activation(w_h)
-        w_out = nn.Dense(3, name="w_head_out")(w_h)
+        w_out = nn.Dense(self.w_dim, name="w_head_out")(w_h)
 
         return {"a_res": a_out, "omega_res": w_out}
 
 
-_RESIDUAL_MODEL = ResidualMLP()
-
-
 def _apply_residual_model(variables, x):
-    return _RESIDUAL_MODEL.apply(variables, x)
+    return ResidualMLP(w_dim=variables["params"]["w_head_out"]["kernel"].shape[-1]).apply(variables, x)
 
 
 @lru_cache(maxsize=8)
@@ -85,6 +83,9 @@ def _cached_adamw_tx(learning_rate: float):
 
 
 class ParallelResidualModuleMLP:
+    input_dim = _INPUT_DIM
+    expected_dataset_dim = _DATASET_DIM
+    w_dim = 3
 
     def __init__(
         self,
@@ -93,9 +94,7 @@ class ParallelResidualModuleMLP:
         num_models: int = 10,
         ood_config: dict = None,
     ):
-        self.input_dim = _INPUT_DIM
-        self.expected_dataset_dim = _DATASET_DIM
-
+        self.loss_fn = _loss
         self.ckptr = PyTreeCheckpointer()
 
         print("-" * 80)
@@ -143,7 +142,7 @@ class ParallelResidualModuleMLP:
         self.key_init = init_train_keys_batch[:, 0, :]
         self.key_train = init_train_keys_batch[:, 1, :]
 
-        self.model = ResidualMLP()
+        self.model = ResidualMLP(w_dim=self.w_dim)
         dummy_input = jnp.ones((1, self.input_dim))
 
         def init_fn(key_init):
@@ -284,18 +283,15 @@ class ParallelResidualModuleMLP:
             y_batch = tree_util.tree_map(lambda v: v[idx, :], y_dict)
 
             train_state, loss_batch, loss_dict_batch = vmap_train_step(
-                train_state, x_batch, y_batch, dt_train, spec_lam,
+                train_state, x_batch, y_batch, dt_train, spec_lam, self.loss_fn,
             )
 
             if epoch % eval_every == 0:
                 self.losses.append(loss_batch)
                 avg = tree_util.tree_map(jnp.mean, loss_dict_batch)
                 if not quiet:
-                    print(
-                        f"Epoch {epoch}/{epochs} | Loss: {jnp.mean(loss_batch):.4f}"
-                        f" | Loss_v: {avg['loss_v']:.4f}"
-                        f" | Loss_R: {avg['loss_R']:.4f}"
-                    )
+                    print(f"Epoch {epoch}/{epochs} | Loss: {jnp.mean(loss_batch):.4f}"
+                          + "".join(f" | {k}: {v:.4f}" for k, v in avg.items()))
 
         loss_batch.block_until_ready()
         end = time.time()
@@ -307,6 +303,7 @@ class ParallelResidualModuleMLP:
                 self.test_dataset_dict["y_dict"],
                 dt_train,
                 spec_lam,
+                self.loss_fn,
             )
             print(f"[RESIDUAL MODULE MLP] Average Test loss: {jnp.mean(test_loss):.4f}")
 
@@ -438,34 +435,32 @@ def _loss(preds, raw_inputs, dt, params, spectral_lambda):
     return loss, {"loss_v": loss_v, "loss_R": loss_R, "loss_spec": loss_spec}
 
 
-@partial(jax.jit, static_argnames=("spectral_lambda",))
-def train_step(state: TrainState, x_batch, y_batch, dt, spectral_lambda: float):
+@partial(jax.jit, static_argnames=("spectral_lambda", "loss"))
+def train_step(state: TrainState, x_batch, y_batch, dt, spectral_lambda: float, loss=_loss):
     def loss_fn(params):
         preds = state.apply_fn({"params": params}, x_batch)
-        return _loss(preds, y_batch, dt, params, spectral_lambda)
+        return loss(preds, y_batch, dt, params, spectral_lambda)
 
-    (loss, loss_dict), grads = jax.value_and_grad(loss_fn, has_aux=True)(state.params)
-    return state.apply_gradients(grads=grads), loss, loss_dict
+    (loss_val, loss_dict), grads = jax.value_and_grad(loss_fn, has_aux=True)(state.params)
+    return state.apply_gradients(grads=grads), loss_val, loss_dict
 
 
-@partial(jax.jit, static_argnames=("spectral_lambda",))
-def eval_step(state: TrainState, x, y, dt, spectral_lambda: float):
+@partial(jax.jit, static_argnames=("spectral_lambda", "loss"))
+def eval_step(state: TrainState, x, y, dt, spectral_lambda: float, loss=_loss):
     preds = state.apply_fn({"params": state.params}, x)
-    return _loss(preds, y, dt, state.params, spectral_lambda)
+    return loss(preds, y, dt, state.params, spectral_lambda)
 
 
-@partial(jax.vmap, in_axes=(0, 0, 0, None, None))
-def vmap_train_step(state, x, y, dt, spectral_lambda):
-    return train_step(state, x, y, dt, spectral_lambda)
+def vmap_train_step(state, x, y, dt, spectral_lambda, loss=_loss):
+    return jax.vmap(lambda s, xb, yb: train_step(s, xb, yb, dt, spectral_lambda, loss))(state, x, y)
 
 
-@partial(jax.vmap, in_axes=(0, None, None, None, None))
-def vmap_eval_step(state, x, y, dt, spectral_lambda):
-    return eval_step(state, x, y, dt, spectral_lambda)
+def vmap_eval_step(state, x, y, dt, spectral_lambda, loss=_loss):
+    return jax.vmap(lambda s: eval_step(s, x, y, dt, spectral_lambda, loss))(state)
 
 
 def apply_fn_wrapper(params, X):
-    return ResidualMLP().apply({"params": params}, X)
+    return ResidualMLP(w_dim=params["w_head_out"]["kernel"].shape[-1]).apply({"params": params}, X)
 
 
 @partial(jax.vmap, in_axes=(0, None))

@@ -88,6 +88,9 @@ class EnvState(env_base.EnvState):
 class StateTrajTrackingEnv(env_base.Env[EnvState]):
     """Quadrotor trajectory-tracking env with synchronized absolute-time obs/reward."""
 
+    ROT_OBS_DIM = 6  # obs slot of include_rot_cols
+    residual_kwargs: dict = {}  # extra train_residual_model kwargs (the acc level adds its lag rates)
+
     def __init__(
         self,
         *,
@@ -135,8 +138,7 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         self.thrust_min = self.quadrotor._thrust_min
         self.thrust_max = self.quadrotor._thrust_max
 
-        thrust_hover = 9.81 * self.quadrotor._mass
-        self.hovering_action = jnp.array([thrust_hover, 0.0, 0.0, 0.0])
+        self.hovering_action, self._action_low, self._action_high = self._action_setup()
 
         # Delayed integration split (one or two sub-steps depending on delay vs dt)
         self._dt_1 = float(self.delay - (self.num_last_actions - 2) * self.dt)
@@ -177,10 +179,6 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         self.v_min = vel_bounds[:, 0] - vel_margin
         self.v_max = vel_bounds[:, 1] + vel_margin
 
-        # Action bounds
-        self._action_low = jnp.concatenate([jnp.array([self.thrust_min * 4.0]), self.omega_min])
-        self._action_high = jnp.concatenate([jnp.array([self.thrust_max * 4.0]), self.omega_max])
-
         # Obs bounds (used by MinMaxObservationWrapper)
         self._obs_low, self._obs_high = self._build_obs_bounds()
 
@@ -189,6 +187,13 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         assert self.observation_space.shape[0] == dummy_obs.shape[0] == self._obs_low.shape[0], (
             f"Obs dim mismatch: space={self.observation_space.shape[0]}, actual={dummy_obs.shape[0]}"
         )
+
+    def _action_setup(self) -> Tuple[jax.Array, jax.Array, jax.Array]:
+        """(hover action, low, high) of [collective thrust N, body rates rad/s]."""
+        hover = jnp.array([9.81 * self.quadrotor._mass, 0.0, 0.0, 0.0])
+        low = jnp.concatenate([jnp.array([self.thrust_min * 4.0]), self.omega_min])
+        high = jnp.concatenate([jnp.array([self.thrust_max * 4.0]), self.omega_max])
+        return hover, low, high
 
     # ------------------------------------------------------------------
     # Reference helpers
@@ -228,7 +233,7 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         if cfg.include_pos:
             lows.append(self.world_box.min); highs.append(self.world_box.max)
         if cfg.include_rot_cols:
-            lows.append(-jnp.ones(6)); highs.append(jnp.ones(6))
+            lows.append(-jnp.ones(self.ROT_OBS_DIM)); highs.append(jnp.ones(self.ROT_OBS_DIM))
         if cfg.include_vel:
             lows.append(self.v_min); highs.append(self.v_max)
         if cfg.include_last_actions:
@@ -251,7 +256,7 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         if cfg.include_pos:
             parts.append(state.quadrotor_state.p)
         if cfg.include_rot_cols:
-            parts.append(state.quadrotor_state.R[:, 0:2].T.reshape(-1))
+            parts.append(self._rot_obs(state.quadrotor_state))
         if cfg.include_vel:
             parts.append(state.quadrotor_state.v)
         if cfg.include_last_actions:
@@ -264,6 +269,9 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         if self.nan_guard:
             obs = jnp.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0)
         return obs, ref_info
+
+    def _rot_obs(self, qs) -> jax.Array:
+        return qs.R[:, 0:2].T.reshape(-1)
 
     # ------------------------------------------------------------------
     # Reward
@@ -294,6 +302,13 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         if self.nan_guard:
             reward = jnp.nan_to_num(reward, nan=0.0, posinf=0.0, neginf=0.0)
         return reward
+
+    def rot_err(self, qs, ref_info: RefInfo) -> jax.Array:
+        """Squared SO(3) geodesic distance to the reference attitude (ATS error metric, paper Eq. 8)."""
+        q_ref_xyzw = jnp.concatenate([ref_info.quat_wxyz[1:], ref_info.quat_wxyz[:1]])
+        R_ref = Rotation.from_quat(q_ref_xyzw).as_matrix()
+        rotvec = Rotation.from_matrix(qs.R.T @ R_ref).as_rotvec()
+        return jnp.sum(rotvec ** 2, axis=-1)
 
     # ------------------------------------------------------------------
     # Pure dynamics step (used by ATS one-step counterfactual)
@@ -393,31 +408,8 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
     @functools.partial(jax.jit, static_argnums=(0,))
     def _step(self, state: EnvState, action: jax.Array, res_model_params: FrozenDict,
               key: chex.PRNGKey, ref_traj_time_scale: RefTrajTimeScale = None) -> EnvTransition:
-        action = jnp.clip(action, self._action_low, self._action_high)
-        last_actions = jnp.roll(state.last_actions, shift=-1, axis=0).at[-1].set(action)
-
-        action_1 = last_actions[0]
-        quad_state = self.quadrotor.step(
-            state.quadrotor_state, action_1[0], action_1[1:], self._dt_1, res_model_params,
-        )
-        if self._use_two_step:
-            action_2 = last_actions[1]
-            quad_state = self.quadrotor.step(
-                quad_state, action_2[0], action_2[1:], self._dt_2, res_model_params,
-            )
-
-        quad_state = quad_state.replace(
-            v=quad_state.v + state.dr_force / self.quadrotor._mass * self.dt,
-        )
-
-        next_time = state.time + self.dt
-        next_state = state.replace(
-            time=next_time,
-            step_idx=state.step_idx + 1,
-            quadrotor_state=quad_state,
-            last_actions=last_actions,
-        )
-        next_time_abs = next_state.init_ref_traj_idx * self.dt + next_time
+        next_state = self.step_dynamics_only(state, action, res_model_params)
+        next_time_abs = next_state.init_ref_traj_idx * self.dt + next_state.time
         obs, ref_info = self._get_obs(next_state, next_time_abs, ref_traj_time_scale)
         reward = self._get_reward(state, next_state, ref_info)
         terminated = self._is_colliding(next_state)
@@ -429,7 +421,7 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
     # ------------------------------------------------------------------
     @property
     def action_space(self) -> spaces.Box:
-        return spaces.Box(self._action_low, self._action_high, shape=(4,))
+        return spaces.Box(self._action_low, self._action_high, shape=self._action_low.shape)
 
     @property
     def observation_space(self) -> spaces.Box:

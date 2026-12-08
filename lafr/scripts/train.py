@@ -34,6 +34,7 @@ from rich.table import Table
 from lafr import LAFR_PATH
 from lafr.algos import bptt as bptt_mod
 from lafr.algos.bptt import train_bptt, _block_chart
+from lafr.envs.acc_tracking_env import env_class
 from lafr.envs.wrappers import LogWrapper, MinMaxObservationWrapper, VecEnv
 from lafr.envs.state_traj_tracking_env import (
     ObsConfig,
@@ -104,6 +105,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-epochs", "--train.num_epochs", dest="num_epochs", type=int, default=None)
     parser.add_argument("--lr", "--train.lr", dest="lr", type=float, default=None)
     parser.add_argument("--no-rerun", action="store_true", help="disable Rerun file logging")
+    parser.add_argument("--yaw-target", choices=("fixed", "centre", "corner"), default=None,
+                        help="acc level: override env.yaw_target of the cfg")
     return parser.parse_args()
 
 
@@ -147,7 +150,8 @@ def make_env(env_cfg: dict[str, Any], policy_cfg: dict[str, Any], *, max_steps: 
         "backprop_residual": bool(env_cfg.get("backprop_residual", False)),
     }
     quad = Quadrotor.from_name(env_cfg.get("drone_name", "kolibri"), dyn_cfg)
-    return StateTrajTrackingEnv(
+    cls, extra = env_class(env_cfg, dyn_cfg)
+    return cls(**extra,
         max_steps_in_episode=int(max_steps if max_steps is not None else env_cfg.get("forward_sim_time", 1.5) / env_cfg.get("dt", 0.02)),
         dt=float(env_cfg.get("dt", 0.02)),
         delay=float(env_cfg.get("delay", 0.02)),
@@ -222,6 +226,8 @@ def train_base_policy(args: argparse.Namespace) -> Path:
     """
     cfg = load_yaml(args.cfg)
     env_cfg = cfg.get("env", {})
+    if getattr(args, "yaw_target", None):
+        env_cfg["yaw_target"] = args.yaw_target
     policy_cfg = cfg.get("policy", {})
 
     seed = int(args.seed if args.seed is not None else cfg.get("seed", 42))
@@ -257,7 +263,7 @@ def train_base_policy(args: argparse.Namespace) -> Path:
             key = jax.random.PRNGKey(seed)
             key, key_init, key_reset = jax.random.split(key, 3)
             obs_dim = raw_env.observation_space.shape[0]
-            feature_list = [obs_dim, *hidden_dims, 4]
+            feature_list = [obs_dim, *hidden_dims, raw_env.action_space.shape[0]]
             model = MLP(feature_list=feature_list)
             params = model.init(key_init, jnp.zeros(obs_dim))
             # Thrust far above 0 N (Charpi floor 9.4 N): a zero-init output sits below the clip,

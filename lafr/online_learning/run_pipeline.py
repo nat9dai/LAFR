@@ -98,6 +98,8 @@ def main() -> None:
     cfg = load_yaml(cfg_path)
     cfg.setdefault("env", {})
     cfg.setdefault("policy", {})
+    if args.yaw_target:
+        cfg["env"]["yaw_target"] = args.yaw_target
 
     if not args.skip_base_training and args.base_policy_dir is None and not args.fresh_policy:
         args.base_policy_dir = run_base_training(args)
@@ -151,7 +153,7 @@ def main() -> None:
         quiet=quiet,
     )
     if rr is not None:
-        send_rerun_blueprint(rr, real_raw.world_box.min, real_raw.world_box.max)
+        send_rerun_blueprint(rr, real_raw.world_box.min, real_raw.world_box.max, acc=hasattr(real_raw, "yaw_point"))
 
     key = jax.random.PRNGKey(pipe_cfg.seed)
     key, key_policy = jax.random.split(key)
@@ -348,6 +350,7 @@ def main() -> None:
                 batch_size=pipe_cfg.residual_batch_size,
                 dt=float(real_raw.dt),
                 spectral_lambda=pipe_cfg.residual_spectral_lambda,
+                **real_raw.residual_kwargs,
             ),
             quiet=quiet,
         )

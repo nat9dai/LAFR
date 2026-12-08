@@ -20,13 +20,23 @@ from lafr.algos.vjp import ATSTimeScaleConfig, make_ats_step
 from lafr.envs.state_traj_tracking_env import StateTrajTrackingEnv
 from lafr.envs.wrappers import LogEnvState, MinMaxObservationWrapper, VecEnv
 from lafr.modules import MLP
+from lafr.modules.acc_residual_module import AccResidualModuleMLP
 from lafr.modules.residual_module import ParallelResidualModuleMLP
 from lafr.objects import TrajColumns
+from lafr.objects.point_mass import PointMassState
 from lafr.online_learning.cli import PipelineConfig
 from lafr.online_learning.env_setup import make_ref_args, remap_state_reference_phase
 from lafr.online_learning.io import block_until_ready_tree, tree_to_float32
+from lafr.online_learning.sitl_flight import heading_command, wrap, yaw_target_dir
 from lafr.utils.pytrees import pytree_get_item
 from lafr.utils.random import random_rotation
+
+
+def _level_keys(qs0, qs1) -> dict[str, Any]:
+    """Rollout keys beyond p, v: R, omega for the quadrotor; a, psi for the acc-level point mass."""
+    if isinstance(qs0, PointMassState):
+        return {"a0": qs0.a, "a1": qs1.a, "psi0": qs0.psi, "psi1": qs1.psi}
+    return {"R0": qs0.R, "R1": qs1.R, "omega1": qs1.omega}
 
 
 def rollout_real_world(
@@ -89,7 +99,6 @@ def rollout_real_world(
 
         sample = {
             "p0": state.quadrotor_state.p,
-            "R0": state.quadrotor_state.R,
             "v0": state.quadrotor_state.v,
             "time0": state.time,
             "init_ref_idx0": state.init_ref_traj_idx,
@@ -98,11 +107,10 @@ def rollout_real_world(
             "time1": next_state.time,
             "applied_action": applied_action,
             "p1": next_state.quadrotor_state.p,
-            "R1": next_state.quadrotor_state.R,
             "v1": next_state.quadrotor_state.v,
-            "omega1": next_state.quadrotor_state.omega,
             "command_action": action,
             "reward": trans.reward,
+            **_level_keys(state.quadrotor_state, next_state.quadrotor_state),
         }
         return (next_state, next_obs), sample
 
@@ -131,6 +139,7 @@ def make_residual_dataset(
     """Build the AD-through-integrator training dataset (N, 31); `mask` keeps only flagged steps.
 
     A rollout with a measured ``dt_seq`` (SITL) adds a 32nd column: each transition's dt [s].
+    An acc-level rollout (psi0 key) gives the (N, 18 | 19) AccResidualModuleMLP layout instead.
 
     Columns: ``p(3) | vec(R)(9) | v(3) | c(1) | omega(3) | v1(3) | R1_flat(9)``
     Inputs are paper-faithful zeta = [p, vec(R), v, c, omega]; targets are the
@@ -138,35 +147,22 @@ def make_residual_dataset(
     (paper Eq. 5) can compare the Lie-group integrator's output against ground
     truth.
     """
-    p0 = rollout["p0"].reshape(-1, 3).astype(np.float64)
-    R0 = rollout["R0"].reshape(-1, 3, 3).astype(np.float64)
-    v0 = rollout["v0"].reshape(-1, 3).astype(np.float64)
-    R1 = rollout["R1"].reshape(-1, 3, 3).astype(np.float64)
-    v1 = rollout["v1"].reshape(-1, 3).astype(np.float64)
-    applied = rollout["applied_action"].reshape(-1, 4).astype(np.float64)
-
-    thrust_acc = applied[:, 0] / float(mass)
-    bodyrates = applied[:, 1:4]
-    vec_R0 = R0.reshape(-1, 9)
-    R1_flat = R1.reshape(-1, 9)
-
-    dataset = np.column_stack(
-        [
-            p0,
-            vec_R0,
-            v0,
-            thrust_acc[:, None],
-            bodyrates,
-            v1,
-            R1_flat,
-        ]
-    ).astype(np.float32)
+    col = lambda key, n: np.asarray(rollout[key], dtype=np.float64).reshape(-1, n)
+    if "psi0" in rollout:
+        u, psi0 = col("applied_action", 5), col("psi0", 1)
+        psi_cmd = heading_command(psi0[:, 0], u[:, 3:5].T)
+        dataset = np.column_stack([col("p0", 3), col("v0", 3), col("a0", 3), psi0, u[:, :3], psi_cmd,
+                                   col("v1", 3), col("psi1", 1)]).astype(np.float32)
+    else:
+        applied = col("applied_action", 4)
+        dataset = np.column_stack([col("p0", 3), col("R0", 9), col("v0", 3), applied[:, :1] / float(mass),
+                                   applied[:, 1:4], col("v1", 3), col("R1", 9)]).astype(np.float32)
     if "dt_seq" in rollout:
         dataset = np.column_stack([dataset, np.asarray(rollout["dt_seq"]).reshape(-1)]).astype(np.float32)
     if mask is not None:
         dataset = dataset[np.asarray(mask, dtype=bool).reshape(-1)]
-    if dataset.ndim != 2 or dataset.shape[1] not in (31, 32) or len(dataset) == 0:
-        raise ValueError(f"Residual dataset must have shape (N>0, 31|32), got {dataset.shape}")
+    if len(dataset) == 0:
+        raise ValueError(f"Residual dataset is empty, shape {dataset.shape}")
     if not np.isfinite(dataset).all():
         raise ValueError("Residual dataset contains NaN or Inf values")
     return dataset
@@ -180,7 +176,9 @@ def train_residual_model(
     batch_size: int,
     dt: float = 0.02,
     spectral_lambda: float = 1.0e-4,
+    lag_rates: tuple | None = None,
 ) -> tuple[dict[str, Any], float]:
+    """lag_rates (k_a, k_psi) selects the acc-level residual (AccResidualModuleMLP)."""
     hyperparams = {
         "learning_rate": 1e-3,
         "epochs": int(epochs),
@@ -190,10 +188,8 @@ def train_residual_model(
         "dt": float(dt),
         "spectral_lambda": float(spectral_lambda),
     }
-    module = ParallelResidualModuleMLP(
-        hyperparams=hyperparams,
-        num_models=int(num_models),
-    )
+    module = (ParallelResidualModuleMLP(hyperparams=hyperparams, num_models=int(num_models)) if lag_rates is None
+              else AccResidualModuleMLP(hyperparams=hyperparams, num_models=int(num_models), lag_rates=lag_rates))
     module.set_dataset(dataset=dataset, quiet=True)
     start = time.perf_counter()
     module.train(quiet=True)
@@ -290,6 +286,9 @@ def _sample_anchored_train_state(
 
     def perturb_qs(qs, k_p, k_R, k_v, k_omega):
         p_new = qs.p + jax.random.normal(k_p, (3,)) * pos_std
+        if isinstance(qs, PointMassState):  # acc level: heading noise as random_rotation's yaw; a kept
+            psi = qs.psi + yaw_scale * jax.random.uniform(k_R, minval=-jnp.pi, maxval=jnp.pi)
+            return qs.replace(p=p_new, v=qs.v + jax.random.normal(k_v, (3,)) * vel_std, psi=wrap(psi, jnp))
         rot_noise = random_rotation(k_R, yaw_scale, pr_scale, pr_scale)
         R_new = (Rotation.from_matrix(qs.R) * rot_noise).as_matrix()
         v_new = qs.v + jax.random.normal(k_v, (3,)) * vel_std
@@ -509,6 +508,7 @@ def warmup_pipeline_jit(
             batch_size=cfg.residual_batch_size,
             dt=float(real_raw.dt),
             spectral_lambda=cfg.residual_spectral_lambda,
+            **real_raw.residual_kwargs,
         )[0]
 
     def _warm_ats(params, residual, rollout, alpha):
@@ -597,7 +597,6 @@ def compute_eval_metrics(
     positions = rollout["p1"]
     velocities = rollout["v1"]
     command_actions = rollout["command_action"]
-    feedback_omega = rollout["omega1"]
     rewards = rollout["reward"]
     init_idx = rollout["init_ref_idx"].astype(np.int64)
     ref_traj = np.asarray(rollout.get("ref_traj", raw_env.ref_traj))
@@ -615,9 +614,6 @@ def compute_eval_metrics(
     ref_for_time = ref_pos[ref_indices]
     err_norm = np.linalg.norm(positions - ref_for_time, axis=-1)
     speed = np.linalg.norm(velocities, axis=-1)
-    omega_cmd = np.linalg.norm(command_actions[..., 1:4], axis=-1)
-    omega_feedback = np.linalg.norm(feedback_omega, axis=-1)
-    thrust_cmd = command_actions[..., 0]
 
     p0 = ref_pos[0]
     v0 = ref_vel[0]
@@ -657,13 +653,38 @@ def compute_eval_metrics(
         "tracking_error_max": float(np.max(err_norm)),
         "mean_speed": float(np.mean(speed)),
         "max_speed": float(np.max(speed)),
-        "mean_omega_cmd_norm": float(np.mean(omega_cmd)),
-        "max_omega_cmd_norm": float(np.max(omega_cmd)),
-        "mean_omega_feedback_norm": float(np.mean(omega_feedback)),
-        "max_omega_feedback_norm": float(np.max(omega_feedback)),
-        "mean_thrust_cmd": float(np.mean(thrust_cmd)),
-        "max_thrust_cmd": float(np.max(thrust_cmd)),
+        **_level_metrics(raw_env, rollout, command_actions),
         "mean_return": float(np.mean(np.sum(rewards, axis=0))),
+    }
+
+
+def _level_metrics(raw_env, rollout, command_actions) -> dict[str, float]:
+    """Command metrics; at the acc level also the heading error [deg] where the yaw cost is ungated
+    (all steps for yaw_target fixed, d >= 0.5 m from the look-at point otherwise)."""
+    if "psi1" not in rollout:
+        omega_cmd = np.linalg.norm(command_actions[..., 1:4], axis=-1)
+        omega_feedback = np.linalg.norm(rollout["omega1"], axis=-1)
+        thrust_cmd = command_actions[..., 0]
+        return {
+            "mean_omega_cmd_norm": float(np.mean(omega_cmd)),
+            "max_omega_cmd_norm": float(np.max(omega_cmd)),
+            "mean_omega_feedback_norm": float(np.mean(omega_feedback)),
+            "max_omega_feedback_norm": float(np.max(omega_feedback)),
+            "mean_thrust_cmd": float(np.mean(thrust_cmd)),
+            "max_thrust_cmd": float(np.max(thrust_cmd)),
+        }
+    acc_cmd = np.linalg.norm(command_actions[..., :3], axis=-1)
+    p, psi = rollout["p1"].reshape(-1, 3), rollout["psi1"].reshape(-1)
+    target = [yaw_target_dir(pk, raw_env.yaw_point) for pk in p]
+    err = np.degrees(np.abs(wrap(psi - np.array([np.arctan2(t[1], t[0]) for t, _ in target]))))
+    err = err[np.array([g >= 1.0 for _, g in target])]
+    err = err if err.size else np.full(1, np.nan)
+    return {
+        "mean_acc_cmd_norm": float(np.mean(acc_cmd)),
+        "max_acc_cmd_norm": float(np.max(acc_cmd)),
+        "yaw_err_mean_deg": float(np.mean(err)),
+        "yaw_err_p95_deg": float(np.percentile(err, 95.0)),
+        "yaw_err_max_deg": float(np.max(err)),
     }
 
 
