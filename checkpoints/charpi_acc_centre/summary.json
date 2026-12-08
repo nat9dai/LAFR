@@ -1,0 +1,12 @@
+{
+  "version": "v2_1208_0420",
+  "task": "tracking",
+  "epochs": 500,
+  "envs": 2048,
+  "lr": 0.005,
+  "compile_time_s": 4.8,
+  "train_time_s": 7.46,
+  "total_time_s": 12.26,
+  "final_return": -0.011305,
+  "final_time_scale": 1.0
+}

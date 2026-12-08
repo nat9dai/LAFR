@@ -1,0 +1,104 @@
+ats_barrier_sharpness: 15.0
+ats_error_threshold: 0.35
+ats_horizon_steps: 320
+ats_rot_weight: 0.05
+ats_safe_weight: 3.0
+base_cfg: lafr/cfg/base_charpi_acc.yaml
+base_policy_dir: null
+collect_steps: 250
+continuous_collection: true
+drone_model_path: null
+drone_model_scale: 3.0
+env:
+  acc_lag_rate:
+  - 6.0
+  - 6.0
+  - 17.5
+  acc_max:
+  - 15.0
+  - 15.0
+  - 6.0
+  backprop_residual: false
+  delay: 0.0
+  domain_randomrization:
+    position_std: 0.3
+    velocity_scale_std: 2.0
+    velocity_std: 0.5
+    yaw_scale: 0.5
+  drone_name: charpi
+  dt: 0.02
+  eval_max_steps: 999999999
+  forward_residual: true
+  forward_sim_time: 1.5
+  high_fidelity_forward: false
+  init_time_scale: 1
+  level: acc
+  min_time_scale: 0.4
+  ref_center:
+  - 0.0
+  - 0.0
+  - 1.2
+  ref_size:
+  - 4.0
+  - 2.0
+  ref_yaw_deg: 135.0
+  yaw_lag_rate: 2.5
+  yaw_target: fixed
+fresh_policy: false
+from_start: true
+initial_time_scale: null
+iterations: 10
+jit_warmup: true
+lap_close_threshold: 0.05
+lap_time_schedule: []
+min_time_scale: 0.4
+output_dir: outputs/online_learning
+plant_high_fidelity: false
+policy:
+  hidden_dims:
+  - 256
+  - 256
+  max_grad_norm: 1.0
+  obs_config:
+    include_last_actions: true
+    include_pos: true
+    include_ref_pos: true
+    include_ref_vel: true
+    include_rot_cols: true
+    include_vel: true
+  reward_config:
+    tracking:
+      w_acc: 0.005
+      w_action_hover: 0.01
+      w_action_smooth: 0.1
+      w_omega: 0.0
+      w_pos: 9.0
+      w_rot: 0.8
+      w_vel: 0.3
+policy_anchor_omega_std: 0.05
+policy_anchor_pitch_roll_scale: 0.05
+policy_anchor_position_std: 0.05
+policy_anchor_real: true
+policy_anchor_velocity_std: 0.1
+policy_anchor_yaw_scale: 0.05
+policy_envs: 500
+policy_epochs: 100
+profile_bptt: false
+quiet_terminal: true
+record_rerun: true
+rerun_path: null
+rerun_trail_steps: 60
+residual_batch_size: 128
+residual_epochs: 100
+residual_final_epochs: 50
+residual_models: 10
+residual_spectral_lambda: 0.0001
+seed: 42
+show_bptt_progress: false
+time_scale_grad_clip: 1.0
+time_scale_lr: 0.4
+update_time_scale: true
+wind:
+- 0.0
+- 0.0
+- 0.0
