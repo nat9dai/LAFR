@@ -1,6 +1,7 @@
 """Quadrotor trajectory-tracking environment (paper-faithful, tracking-only)."""
 
 import functools
+import os
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -114,6 +115,7 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         ref_size: Optional[Tuple[float, float]] = None,
         ref_yaw_deg: float = 0.0,
         ref_center: Optional[Tuple[float, float, float]] = None,
+        ref_file: Optional[str] = None,
     ):
         # Sim params
         self.max_steps_in_episode = int(max_steps_in_episode)
@@ -152,7 +154,8 @@ class StateTrajTrackingEnv(env_base.Env[EnvState]):
         # Reference trajectory (polynomial, resampled to dt)
         self.init_time_scale = float(init_time_scale)
         self.min_time_scale = float(min_time_scale)
-        ref_path = LAFR_PATH + "/objects/reference_traj_files/main_traj.txt"
+        # ref_file: a name in objects/reference_traj_files (tools/make_ref.py writes them) or an absolute path
+        ref_path = os.path.join(LAFR_PATH, "objects", "reference_traj_files", ref_file or "main_traj.txt")
         self.ref_poly = ReferencePolyTraj.from_txt(ref_path, self.dt, init_time_scale)
         if ref_size is not None:
             self.ref_poly = self.ref_poly.transformed(ref_size, ref_yaw_deg, ref_center, self.dt)

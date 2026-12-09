@@ -174,6 +174,7 @@ def make_env(env_cfg: dict[str, Any], policy_cfg: dict[str, Any], *, max_steps: 
         ref_size=env_cfg.get("ref_size"),
         ref_yaw_deg=float(env_cfg.get("ref_yaw_deg", 0.0)),
         ref_center=env_cfg.get("ref_center"),
+        ref_file=env_cfg.get("ref_file"),
     )
 
 
