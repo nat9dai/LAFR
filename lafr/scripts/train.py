@@ -107,6 +107,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-rerun", action="store_true", help="disable Rerun file logging")
     parser.add_argument("--yaw-target", choices=("fixed", "centre", "corner"), default=None,
                         help="acc level: override env.yaw_target of the cfg")
+    parser.add_argument("--residual", default=None,
+                        help="residual checkpoint (e.g. <online run>/residuals/final): train on nominal + this frozen residual")
     return parser.parse_args()
 
 
@@ -228,6 +230,10 @@ def train_base_policy(args: argparse.Namespace) -> Path:
     env_cfg = cfg.get("env", {})
     if getattr(args, "yaw_target", None):
         env_cfg["yaw_target"] = args.yaw_target
+    residual = getattr(args, "residual", None)
+    if residual:
+        env_cfg["forward_residual"] = True
+        cfg["residual"] = os.path.abspath(residual)  # recorded in source_config.yaml
     policy_cfg = cfg.get("policy", {})
 
     seed = int(args.seed if args.seed is not None else cfg.get("seed", 42))
@@ -325,7 +331,8 @@ def train_base_policy(args: argparse.Namespace) -> Path:
                 num_epochs=num_epochs,
                 num_steps_per_epoch=raw_env.max_steps_in_episode,
                 num_envs=num_envs,
-                res_model_params=FrozenDict({}),
+                res_model_params=FrozenDict(ocp.PyTreeCheckpointer().restore(os.path.abspath(residual)))
+                if residual else FrozenDict({}),
                 key=train_key,
                 init_time_scale=current_time_scale,
                 start_epoch=0,
