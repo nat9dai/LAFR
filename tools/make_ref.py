@@ -2,8 +2,7 @@
 
     python -m tools.make_ref <shape> <lap_s> lafr/objects/reference_traj_files/<name>.txt
 
-Every shape starts at the hover point (0, 0, 1.2) ENU, where ttt leaves the drone, so fff engages without a jump;
-fig8z starts at (0, 0, 1.1): fly it with takeoff_altitude:=1.1.
+Every shape starts at the hover point (0, 0, 1.2) ENU, where ttt leaves the drone, so fff engages without a jump.
 Set env.ref_file: <name>.txt and leave ref_size unset (coordinates are already ENU metres).
 """
 from __future__ import annotations
@@ -25,11 +24,11 @@ SHAPES = {
     # Lissajous 3:2, 1.7 m half-width: self-crossing curve with turns in all directions.
     "lissajous": [[(1.7, 3, 0.0)], [(1.7, 2, 0.0)], []],
     # The room figure-8 (4 x 2 m along the 135 deg diagonal, Gerono), flat; and fig8z, tilted along its long axis
-    # (z = 1.1 - 0.25 * position along that axis toward (-x, +y): 1.6 m at the (+x, -y) tip, 0.6 m at the (-x, +y)
-    # tip, 1.1 m at the crossing) so a residual fitted on it sees vertical motion.
+    # (z = 1.2 - 0.2 * position along that axis toward (-x, +y): 1.6 m at the (+x, -y) tip, 0.8 m at the (-x, +y)
+    # tip, 1.2 m at the crossing) so a residual fitted on it sees vertical motion.
     "fig8": [[(-1.4142, 1, 0.0), (0.7071, 2, 0.0)], [(1.4142, 1, 0.0), (0.7071, 2, 0.0)], []],
     "fig8z": [[(-1.4142, 1, 0.0), (0.7071, 2, 0.0)], [(1.4142, 1, 0.0), (0.7071, 2, 0.0)],
-              [(-0.1, 0, math.pi / 2), (-0.5, 1, 0.0)]],
+              [(-0.4, 1, 0.0)]],
     # Figure-8 standing in the x-z plane: 1.8 m half-width, +-0.5 m height (z 0.7 .. 1.7 m).
     "vert8": [[(1.8, 1, 0.0)], [], [(0.5, 2, 0.0)]],
 }
