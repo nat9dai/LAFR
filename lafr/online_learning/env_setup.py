@@ -123,15 +123,19 @@ def init_policy(
             "time_scale": np.asarray(1.0, dtype=np.float32),
         }
         checkpointer = ocp.PyTreeCheckpointer()
+
+        def restore(item):
+            # restore_args from the template: place arrays on this machine's device, not the saved
+            # one (a GPU-saved checkpoint otherwise fails on a CPU-only JAX, e.g. the Jetson).
+            return checkpointer.restore(os.path.abspath(checkpoint), item=item,
+                                        restore_args=ocp.checkpoint_utils.construct_restore_args(item))
+
         try:
-            restored = checkpointer.restore(os.path.abspath(checkpoint), item=template)
+            restored = restore(template)
         except ValueError as exc:
             if "time_scale" not in str(exc):
                 raise
-            restored = checkpointer.restore(
-                os.path.abspath(checkpoint),
-                item={key: value for key, value in template.items() if key != "time_scale"},
-            )
+            restored = restore({key: value for key, value in template.items() if key != "time_scale"})
         restored_feature_list = [int(x) for x in restored.get("feature_list", feature_list)]
         if restored_feature_list != feature_list:
             raise ValueError(
