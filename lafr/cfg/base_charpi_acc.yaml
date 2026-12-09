@@ -27,7 +27,9 @@ env:
   dt: 0.02
   delay: 0.0  # the heading outputs turn relative to the heading at command time
   init_time_scale: 1.0
-  min_time_scale: 0.25
+  # Must equal min_time_scale in online_charpi_acc.yaml: obs velocity bounds = ref speed / this, and the learner
+  # builds the flown bundle with its own value, so a mismatch rescales the policy's velocity inputs.
+  min_time_scale: 0.4
   forward_sim_time: 1.5  # [s]
 
   high_fidelity_forward: false

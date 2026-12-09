@@ -1,1 +1,1 @@
-Checkpoint commit was successful to /home/nat-nus/drone/LAFR_acc/outputs/base_acc_corner/v1_1208_1340/policy_params
+Checkpoint commit was successful to /home/nat-nus/drone/LAFR_acc/outputs/base_acc_corner/v2_1209_1249/policy_params

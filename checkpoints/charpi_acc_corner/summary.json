@@ -1,12 +1,12 @@
 {
-  "version": "v1_1208_1340",
+  "version": "v2_1209_1249",
   "task": "tracking",
   "epochs": 500,
   "envs": 2048,
   "lr": 0.005,
-  "compile_time_s": 5.46,
-  "train_time_s": 7.93,
-  "total_time_s": 13.38,
-  "final_return": -0.009763,
+  "compile_time_s": 5.79,
+  "train_time_s": 8.0,
+  "total_time_s": 13.79,
+  "final_return": -0.009699,
   "final_time_scale": 1.0
 }

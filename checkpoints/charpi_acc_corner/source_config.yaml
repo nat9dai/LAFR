@@ -35,7 +35,7 @@ env:
   dt: 0.02
   delay: 0.0
   init_time_scale: 1.0
-  min_time_scale: 0.25
+  min_time_scale: 0.4
   forward_sim_time: 1.5
   high_fidelity_forward: false
   forward_residual: false
