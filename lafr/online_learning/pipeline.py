@@ -35,7 +35,10 @@ from lafr.utils.random import random_rotation
 def _level_keys(qs0, qs1) -> dict[str, Any]:
     """Rollout keys beyond p, v: R, omega for the quadrotor; a, psi for the acc-level point mass."""
     if isinstance(qs0, PointMassState):
-        return {"a0": qs0.a, "a1": qs1.a, "psi0": qs0.psi, "psi1": qs1.psi}
+        keys = {"a0": qs0.a, "a1": qs1.a, "psi0": qs0.psi, "psi1": qs1.psi}
+        if qs0.psi_cmd_queue.shape[-1] > 0:  # yaw dead time: the oldest queued setpoint acts this step
+            keys["psi_act0"] = qs0.psi_cmd_queue[..., 0]
+        return keys
     return {"R0": qs0.R, "R1": qs1.R, "omega1": qs1.omega}
 
 
@@ -150,7 +153,8 @@ def make_residual_dataset(
     col = lambda key, n: np.asarray(rollout[key], dtype=np.float64).reshape(-1, n)
     if "psi0" in rollout:
         u, psi0 = col("applied_action", 5), col("psi0", 1)
-        psi_cmd = heading_command(psi0[:, 0], u[:, 3:5].T)
+        # The yaw setpoint acting over the step: the one sent yaw_delay earlier if the model has a dead time.
+        psi_cmd = col("psi_act0", 1)[:, 0] if "psi_act0" in rollout else heading_command(psi0[:, 0], u[:, 3:5].T)
         dataset = np.column_stack([col("p0", 3), col("v0", 3), col("a0", 3), psi0, u[:, :3], psi_cmd,
                                    col("v1", 3), col("psi1", 1)]).astype(np.float32)
     else:

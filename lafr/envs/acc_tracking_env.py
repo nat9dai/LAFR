@@ -22,18 +22,27 @@ class AccTrackingEnv(StateTrajTrackingEnv):
     corner off the figure-8's axis). Obs: the rotation columns become [cos, sin] of the heading and of the yaw
     target. Reward: w_rot weighs the yaw cost 1 - cos(psi - psi_target), faded to 0 within 0.5 m of the point;
     w_acc compares the lagged acceleration with the reference; w_omega is unused.
+
+    yaw_delay [s]: dead time before a yaw setpoint starts to act (rounded to whole steps). The setpoint is
+    still psi + turn at command time, but the heading follows the one sent yaw_delay earlier, held in
+    PointMassState.psi_cmd_queue. The real Charpi (2026-12-08) fits k_psi 5.25 /s after 100 ms; without
+    it, online updates raised the yaw gain until the nose oscillated at 2.5 Hz. Obs are unchanged.
     """
 
     ROT_OBS_DIM = 4
 
     def __init__(self, *, yaw_target: str = "fixed", yaw_corner=(2.0, 2.0), acc_lag_rate=6.0,
-                 yaw_lag_rate: float = 2.5, acc_max=(15.0, 15.0, 6.0), forward_residual: bool = False,
-                 backprop_residual: bool = False, **kwargs):
+                 yaw_lag_rate: float = 2.5, yaw_delay: float = 0.0, acc_max=(15.0, 15.0, 6.0),
+                 forward_residual: bool = False, backprop_residual: bool = False, **kwargs):
         if yaw_target not in ("fixed", "centre", "corner"):
             raise ValueError(f"yaw_target must be fixed, centre or corner, got {yaw_target!r}")
-        # The heading outputs turn relative to the heading at command time, so no action delay.
+        # The heading outputs turn relative to the heading at command time, so no action delay (a yaw dead time
+        # is yaw_delay, which keeps the obs and the action history as they are).
         if kwargs.get("delay", 0.02) != 0.0:
             raise ValueError("AccTrackingEnv needs delay: 0.0")
+        if yaw_delay < 0.0:
+            raise ValueError(f"yaw_delay must be >= 0, got {yaw_delay}")
+        self.n_yaw_delay = int(round(float(yaw_delay) / float(kwargs.get("dt", 0.02))))
         centre = kwargs.get("ref_center") or (0.0, 0.0, 0.0)
         point = {"fixed": None, "centre": centre[:2], "corner": yaw_corner}[yaw_target]
         self.yaw_point = None if point is None else np.asarray(point, dtype=np.float32)
@@ -85,11 +94,21 @@ class AccTrackingEnv(StateTrajTrackingEnv):
         reward = -self.dt * (tracking_cost + action_cost)
         return jnp.nan_to_num(reward, nan=0.0, posinf=0.0, neginf=0.0) if self.nan_guard else reward
 
+    def yaw_setpoint_queue_step(self, queue: jax.Array, psi_cmd: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """(acting yaw setpoint, next queue): the oldest queued setpoint acts and psi_cmd joins the back.
+
+        With no yaw delay the queue is empty and psi_cmd acts at once (the original model).
+        """
+        if self.n_yaw_delay == 0:
+            return psi_cmd, queue
+        return queue[0], jnp.concatenate([queue[1:], jnp.reshape(psi_cmd, (1,))])
+
     def step_dynamics_only(self, state: EnvState, action: jax.Array, res_model_params: FrozenDict) -> EnvState:
         action = jnp.clip(action, self._action_low, self._action_high)
         last_actions = jnp.roll(state.last_actions, shift=-1, axis=0).at[-1].set(action)
         qs, u = state.quadrotor_state, last_actions[0]
-        a_cmd, psi_cmd = u[:3], heading_command(qs.psi, u[3:], jnp)
+        a_cmd = u[:3]
+        psi_cmd, queue = self.yaw_setpoint_queue_step(qs.psi_cmd_queue, heading_command(qs.psi, u[3:], jnp))
         step = functools.partial(point_mass_rk4, qs, a_cmd, psi_cmd, self.k_a, self.k_psi, self.dt)
         nxt = step()
         if self.forward_residual:
@@ -98,7 +117,7 @@ class AccTrackingEnv(StateTrajTrackingEnv):
             # Forward through the residual; backward through the nominal model unless backprop_residual.
             nxt = with_res if self.backprop_residual else jax.tree.map(
                 lambda n, r: n + jax.lax.stop_gradient(r - n), nxt, with_res)
-        nxt = nxt.replace(v=nxt.v + state.dr_force / self.quadrotor._mass * self.dt)
+        nxt = nxt.replace(v=nxt.v + state.dr_force / self.quadrotor._mass * self.dt, psi_cmd_queue=queue)
         return state.replace(time=state.time + self.dt, step_idx=state.step_idx + 1, quadrotor_state=nxt,
                              last_actions=last_actions)
 
@@ -124,7 +143,9 @@ class AccTrackingEnv(StateTrajTrackingEnv):
         v = jnp.clip(v, self.v_min / (time_scale * time_scale), self.v_max / (time_scale * time_scale))
         t, _ = self._yaw_target(p)
         psi = jnp.arctan2(t[1], t[0]) + self.yaw_scale * jax.random.uniform(key_psi, minval=-jnp.pi, maxval=jnp.pi)
-        qs = PointMassState(p=p, v=v, a=row[TrajColumns.ACC.slice], psi=jnp.arctan2(jnp.sin(psi), jnp.cos(psi)))
+        psi = jnp.arctan2(jnp.sin(psi), jnp.cos(psi))
+        qs = PointMassState(p=p, v=v, a=row[TrajColumns.ACC.slice], psi=psi,
+                            psi_cmd_queue=jnp.full((self.n_yaw_delay,), psi))  # in-flight setpoints hold heading
         dr_force = jax.random.uniform(key_force, (3,), minval=-self.dr_force_max, maxval=self.dr_force_max)
         state = EnvState(time=0.0, step_idx=0, quadrotor_state=qs,
                          last_actions=jnp.tile(self.hovering_action, (self.num_last_actions, 1)),
@@ -140,6 +161,7 @@ def env_class(env_cfg: dict, dyn_cfg: dict):
     return AccTrackingEnv, {
         "yaw_target": env_cfg.get("yaw_target", "fixed"), "yaw_corner": env_cfg.get("yaw_corner", (2.0, 2.0)),
         "acc_lag_rate": env_cfg["acc_lag_rate"],
-        "yaw_lag_rate": env_cfg["yaw_lag_rate"], "acc_max": env_cfg.get("acc_max", (15.0, 15.0, 6.0)),
+        "yaw_lag_rate": env_cfg["yaw_lag_rate"], "yaw_delay": float(env_cfg.get("yaw_delay", 0.0)),
+        "acc_max": env_cfg.get("acc_max", (15.0, 15.0, 6.0)),
         "forward_residual": dyn_cfg["forward_residual"], "backprop_residual": dyn_cfg["backprop_residual"],
     }

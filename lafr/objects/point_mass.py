@@ -2,6 +2,7 @@
 
 State p, v (world ENU, m, m/s), a (lagged acceleration, m/s^2) and heading psi (ENU yaw, rad).
 a follows a_cmd and psi follows psi_cmd, each with a first-order lag; the heading does not change a.
+psi_cmd_queue holds the yaw setpoints still in flight (AccTrackingEnv yaw_delay); empty = no delay.
 """
 from typing import Callable, Optional
 
@@ -19,6 +20,8 @@ class PointMassState(CustomPyTree):
     v: jax.Array = field_jnp([0.0, 0.0, 0.0])
     a: jax.Array = field_jnp([0.0, 0.0, 0.0])
     psi: jax.Array = field_jnp(0.0)
+    # (n,) ENU yaw setpoints [rad] sent but not yet acting, oldest first; n = yaw dead time / dt.
+    psi_cmd_queue: jax.Array = field_jnp([])
 
 
 def point_mass_rk4(s: PointMassState, a_cmd, psi_cmd, k_a, k_psi, dt,

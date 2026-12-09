@@ -26,9 +26,10 @@ H = 20
 CFG = f"{LAFR_PATH}/cfg/online_charpi_acc.yaml"
 
 
-def acc_env(yaw="centre", **kw):
+def acc_env(yaw="centre", yaw_delay=0.0, **kw):
     cfg = yaml.safe_load(open(CFG))
     cfg["env"]["yaw_target"] = yaw
+    cfg["env"]["yaw_delay"] = yaw_delay  # pinned, so these tests do not follow the flight cfg's value
     return make_raw_env(cfg, high_fidelity=False, from_start=True, **{"forward_residual": False, "max_steps": H + 1, **kw})
 
 
@@ -168,3 +169,55 @@ def test_residual_learns_a_constant_bias():
                                      lag_rates=(k_a, k_psi))
     a_res, r_res = acc_residual(params, *(jnp.asarray(x[0]) for x in (p, v, a, psi, a_cmd, psi_cmd)))
     assert np.allclose(a_res, [0, 0, -1], atol=0.2) and float(r_res) == pytest.approx(0.5, abs=0.15)
+
+
+def test_yaw_delay_holds_the_setpoint_in_flight():
+    """With yaw_delay the heading ignores a turn for n steps, then follows it as the no-delay model did."""
+    turn_action = jnp.array([0.0, 0.0, 0.0, 0.0, 1.0])  # zero acc, a left turn of atan(tanh(1)) rad
+    traces = {}
+    for delay in (0.0, 0.1):
+        env = acc_env(yaw_delay=delay)
+        state, _ = env.reset(jax.random.PRNGKey(0))
+        qs = state.quadrotor_state.replace(psi=jnp.float32(0.0),
+                                           psi_cmd_queue=jnp.zeros_like(state.quadrotor_state.psi_cmd_queue))
+        state, psi = state.replace(quadrotor_state=qs), []
+        for _ in range(8):
+            state = env.step_dynamics_only(state, turn_action, None)
+            psi.append(float(state.quadrotor_state.psi))
+        traces[delay] = np.array(psi)
+    assert acc_env(yaw_delay=0.1).n_yaw_delay == 5
+    assert traces[0.0][0] > 0.0  # no delay: turns at once
+    assert np.allclose(traces[0.1][:5], 0.0)  # 100 ms = 5 steps: the queued setpoints still hold the heading
+    assert traces[0.1][5] > 0.0
+    # The first setpoint sent was 0 + turn; it acts at step 6 exactly as it did at step 1 without the delay.
+    assert traces[0.1][5] == pytest.approx(traces[0.0][0], abs=1e-6)
+
+
+def test_chunk_rollout_rebuilds_the_yaw_queue():
+    """A flown chunk with yaw_delay: queue per record, the acting setpoint in the residual data, ATS runs."""
+    n = 5
+    plant = acc_env(yaw_delay=0.1)
+    learner = acc_env(yaw_delay=0.1, forward_residual=True, max_steps=10)
+    model = MLP(feature_list=[21, 32, 32, 5])
+    params = model.init(jax.random.PRNGKey(0), jnp.zeros(21))
+    sim = rollout_real_world(plant, model, params, num_envs=1, num_steps=H, key=jax.random.PRNGKey(1),
+                             wind=(0.0, 0.0, 0.0), time_scale=1.0)
+    assert np.asarray(sim["psi_act0"]).shape == (H, 1)
+    ro = sb.chunk_to_rollout(sim_to_chunk(sim), plant)
+    q = np.asarray(ro["state_pre_seq"].quadrotor_state.psi_cmd_queue)
+    assert q.shape == (H, 1, n)
+    # Past the first n records the rebuilt queue matches what the plant had in flight.
+    assert np.allclose(np.asarray(ro["psi_act0"])[n:], np.asarray(sim["psi_act0"])[n:], atol=1e-5)
+    data = make_residual_dataset(ro, mass=1.0, dt=plant.dt)
+    assert np.allclose(data[:, 13], np.asarray(ro["psi_act0"])[:, 0], atol=1e-6)
+    residual, _ = train_residual_model(data, num_models=2, epochs=1, batch_size=8, **plant.residual_kwargs)
+    cfg = SimpleNamespace(
+        min_time_scale=0.25, time_scale_lr=0.4, time_scale_grad_clip=1.0, ats_safe_weight=3.0,
+        ats_error_threshold=0.35, ats_barrier_sharpness=15.0, ats_horizon_steps=320, collect_steps=H,
+        ats_rot_weight=0.05, policy_anchor_position_std=0.05, policy_anchor_velocity_std=0.1,
+        policy_anchor_omega_std=0.05, policy_anchor_yaw_scale=0.05, policy_anchor_pitch_roll_scale=0.05,
+    )
+    alpha, _ = update_time_scale_with_ats(learner, model, params, residual, ro, 1.0, cfg)
+    assert np.isfinite(alpha) and 0.25 <= alpha <= 1.0
+    anchored = _sample_anchored_train_state(ro, learner, num_envs=8, key=jax.random.PRNGKey(2), cfg=cfg)
+    assert anchored.env_state.quadrotor_state.psi_cmd_queue.shape == (8, n)

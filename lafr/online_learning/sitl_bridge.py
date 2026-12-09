@@ -17,7 +17,7 @@ from lafr.envs.acc_tracking_env import AccTrackingEnv
 from lafr.objects import TrajColumns
 from lafr.objects.point_mass import PointMassState
 from lafr.online_learning.env_setup import make_ref_args
-from lafr.online_learning.sitl_flight import PolicyBundle
+from lafr.online_learning.sitl_flight import PolicyBundle, heading_command
 from lafr.online_learning.tui import CONSOLE
 
 
@@ -77,9 +77,17 @@ def chunk_to_rollout(chunk: dict, raw_env: StateTrajTrackingEnv) -> dict[str, An
 
     if isinstance(raw_env, AccTrackingEnv):
         psi, a = np.arctan2(R[:, 1, 0], R[:, 0, 0]), f32(chunk["a"])
+        # Yaw setpoints in flight at each record (yaw_delay): the n sent before it, padded at the chunk start
+        # with its first setpoint (the earlier ones are in the previous chunk).
+        n = raw_env.n_yaw_delay
+        sent = f32(heading_command(psi[:H], f32(chunk["applied"])[:H, 3:5].T))
+        padded = np.concatenate([np.full(n, sent[0], np.float32), sent])
+        queue = np.stack([padded[k:k + n] for k in range(H)]) if n else np.zeros((H, 0), np.float32)
         quad = PointMassState(p=jnp.asarray(p[:H]), v=jnp.asarray(v[:H]), a=jnp.asarray(a[:H]),
-                              psi=jnp.asarray(psi[:H]))
+                              psi=jnp.asarray(psi[:H]), psi_cmd_queue=jnp.asarray(queue))
         level = {"a0": env1(a[:H]), "a1": env1(a[1:]), "psi0": env1(psi[:H]), "psi1": env1(psi[1:])}
+        if n:
+            level["psi_act0"] = env1(queue[:, 0])
     else:
         # Raw uint32 dr_key like env.reset: ATS takes jvp through the state, and typed keys break it.
         quad = jax.vmap(lambda p_, R_, v_, w_: raw_env.quadrotor.create_state(
