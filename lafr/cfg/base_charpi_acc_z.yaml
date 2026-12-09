@@ -1,6 +1,6 @@
-# Same as base_charpi_acc.yaml, on the figure-8 with height variation (reference_traj_files/fig8z.txt: the
-# 4 x 2 m path along the 135 deg diagonal, z 0.9 .. 1.5 m, two up-down cycles per lap), so the flown data
-# teach the residual vertical motion. Fly it with yaw:=corner.
+# Same as base_charpi_acc.yaml, on the figure-8 tilted along its long axis (reference_traj_files/fig8z.txt:
+# the 4 x 2 m path along the 135 deg diagonal, z 1.6 m at the (+x, -y) tip, 1.0 m at the (-x, +y) tip),
+# so the flown data teach the residual vertical motion. Fly it with yaw:=corner takeoff_altitude:=1.3.
 
 seed: 42
 num_envs: 2048
@@ -21,7 +21,7 @@ env:
   yaw_lag_rate: 2.5
   # |a_xy| 15 m/s^2 = 57 deg tilt: SITL runs with MPC_TILTMAX_AIR 60.
   acc_max: [15.0, 15.0, 6.0]
-  ref_file: fig8z.txt  # starts at the 1.2 m hover point; from: python -m tools.make_ref fig8z 8.34 <out>
+  ref_file: fig8z.txt  # starts at (0, 0, 1.3); from: python -m tools.make_ref fig8z 8.34 <out>
   eval_max_steps: 999999999
   dt: 0.02
   delay: 0.0  # the heading outputs turn relative to the heading at command time

@@ -2,7 +2,8 @@
 
     python -m tools.make_ref <shape> <lap_s> lafr/objects/reference_traj_files/<name>.txt
 
-Every shape starts at the hover point (0, 0, 1.2) ENU, where ttt leaves the drone, so fff engages without a jump.
+Every shape starts at the hover point (0, 0, 1.2) ENU, where ttt leaves the drone, so fff engages without a jump;
+fig8z starts at (0, 0, 1.3): fly it with takeoff_altitude:=1.3.
 Set env.ref_file: <name>.txt and leave ref_size unset (coordinates are already ENU metres).
 """
 from __future__ import annotations
@@ -16,16 +17,19 @@ CENTRE = np.array([0.0, 0.0, 1.2])
 DURATION_S = 100.0  # same length as main_traj.txt: many laps, no wrap within a flight
 SEG_PER_LAP = 32
 
-# Per axis, terms (amp m, harmonic k, phase rad) of sum amp * sin(k * theta + phase), theta = 2 pi t / lap.
+# Per axis, terms (amp m, harmonic k, phase rad) of sum amp * sin(k * theta + phase), theta = 2 pi t / lap
+# (k = 0, phase pi / 2: a constant offset).
 SHAPES = {
     # 4-petal rose r = 2.3 sin(2 theta): sharp turns at the petal tips, full speed through the centre.
     "rose": [[(1.15, 3, 0.0), (1.15, 1, 0.0)], [(1.15, 1, math.pi / 2), (-1.15, 3, math.pi / 2)], []],
     # Lissajous 3:2, 1.7 m half-width: self-crossing curve with turns in all directions.
     "lissajous": [[(1.7, 3, 0.0)], [(1.7, 2, 0.0)], []],
-    # The room figure-8 (4 x 2 m along the 135 deg diagonal, Gerono), flat and with +-0.3 m height (z 0.9 .. 1.5 m,
-    # two up-down cycles per lap) so a residual fitted on it sees vertical motion.
+    # The room figure-8 (4 x 2 m along the 135 deg diagonal, Gerono), flat; and fig8z, tilted along its long axis
+    # (z = 1.3 - 0.15 * position along that axis toward (-x, +y): 1.6 m at the (+x, -y) tip, 1.0 m at the (-x, +y)
+    # tip, 1.3 m at the crossing) so a residual fitted on it sees vertical motion.
     "fig8": [[(-1.4142, 1, 0.0), (0.7071, 2, 0.0)], [(1.4142, 1, 0.0), (0.7071, 2, 0.0)], []],
-    "fig8z": [[(-1.4142, 1, 0.0), (0.7071, 2, 0.0)], [(1.4142, 1, 0.0), (0.7071, 2, 0.0)], [(0.3, 2, 0.0)]],
+    "fig8z": [[(-1.4142, 1, 0.0), (0.7071, 2, 0.0)], [(1.4142, 1, 0.0), (0.7071, 2, 0.0)],
+              [(0.1, 0, math.pi / 2), (-0.3, 1, 0.0)]],
     # Figure-8 standing in the x-z plane: 1.8 m half-width, +-0.5 m height (z 0.7 .. 1.7 m).
     "vert8": [[(1.8, 1, 0.0)], [], [(0.5, 2, 0.0)]],
 }
